@@ -24,6 +24,7 @@ const { createLogger } = require('./logger');
 const { FnvClient, matchLibraries } = require('./fnv-client');
 const { resolveFnvSecrets } = require('./fnv-secrets');
 const libraryRemove = require('./library-remove');
+const sourceManager = require('./source-manager');
 
 const DEFAULT_SYNC_INTERVAL_HOURS = 6;
 const MIN_SYNC_INTERVAL_HOURS = 1;
@@ -38,6 +39,10 @@ const EMPTY_DIR_SCAN_INTERVAL_MS = 5 * 60 * 1000;
 const EMPTY_DIR_GRACE_MS = 5 * 60 * 1000;
 const DEFAULT_FNV_BASE_URL = 'http://127.0.0.1:5666';
 const DEFAULT_FNV_APP_NAME = 'trimemedia-web';
+/** 采集源自动修复：两次自动切换之间的最小间隔（避免源站抖动导致频繁改写） */
+const AUTO_SOURCE_MIN_INTERVAL_MS = 30 * 60 * 1000;
+const AUTO_SOURCE_DEFAULT_INTERVAL_HOURS = 6;
+const AUTO_SOURCE_DEFAULT_MAX_SOURCES = 4;
 
 function toIso(ms) {
   return new Date(ms).toISOString();
@@ -49,6 +54,59 @@ function safeJson(value) {
   } catch {
     return String(value);
   }
+}
+
+/** config.autoSource 归一化（缺省：开启，每 6 小时检查，最多 4 个源） */
+function normalizeAutoSource(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const interval = Number(src.intervalHours);
+  const maxSources = Number(src.maxSources);
+  return {
+    enabled: src.enabled !== false,
+    intervalHours:
+      Number.isFinite(interval) && interval > 0
+        ? Math.min(168, Math.max(1, Math.trunc(interval)))
+        : AUTO_SOURCE_DEFAULT_INTERVAL_HOURS,
+    maxSources:
+      Number.isFinite(maxSources) && maxSources > 0
+        ? Math.min(10, Math.max(1, Math.trunc(maxSources)))
+        : AUTO_SOURCE_DEFAULT_MAX_SOURCES,
+    discoveryEnabled: src.discoveryEnabled !== false,
+    probeTimeoutMs:
+      Number.isFinite(Number(src.probeTimeoutMs)) && Number(src.probeTimeoutMs) > 0
+        ? Math.min(20000, Math.max(2000, Math.trunc(Number(src.probeTimeoutMs))))
+        : 6000,
+    discoveryUrls: Array.isArray(src.discoveryUrls)
+      ? src.discoveryUrls.filter((u) => typeof u === 'string' && /^https?:\/\//i.test(u))
+      : [],
+    candidates: Array.isArray(src.candidates)
+      ? src.candidates
+          .map((item) => {
+            if (typeof item === 'string') return { name: '', url: item };
+            if (item && typeof item === 'object') return { name: String(item.name || ''), url: String(item.url || '') };
+            return null;
+          })
+          .filter((item) => item && /^https?:\/\//i.test(item.url))
+      : [],
+  };
+}
+
+/** auto-source 结果的紧凑概要（state.json 用） */
+function summarizeAutoSourceResult(result) {
+  if (!result || typeof result !== 'object') return null;
+  return {
+    ok: result.ok !== false,
+    dryRun: result.dryRun === true,
+    switched: result.switched === true,
+    checked: Number(result.checked) || 0,
+    healthy: Number(result.healthy) || 0,
+    from: Array.isArray(result.from) ? result.from.slice(0, 10).map(String) : [],
+    to: Array.isArray(result.to) ? result.to.slice(0, 10).map(String) : [],
+    migrated: Number(result.migrated) || 0,
+    skipped: Number(result.skipped) || 0,
+    failed: Number(result.failed) || 0,
+    error: result.error || '',
+  };
 }
 
 function emptySyncResult() {
@@ -141,6 +199,9 @@ function summarizeResult(action, result) {
           }))
         : [],
     };
+  }
+  if (action === 'auto-source') {
+    return summarizeAutoSourceResult(result) || { ok: result.ok !== false };
   }
   return { ok: result.ok !== false };
 }
@@ -340,6 +401,13 @@ function createEngine(options = {}) {
       secretSource: '',
       matchedLibraries: [],
     },
+    autoSource: {
+      enabled: true,
+      lastCheckAt: '',
+      healthy: 0,
+      lastError: '',
+      lastResult: null,
+    },
     paths: {
       strmRoot: '',
       indexCount: 0,
@@ -355,6 +423,9 @@ function createEngine(options = {}) {
   let tickTimer = null;
   let nextSyncAt = 0;
   let syncIntervalMs = 0;
+  let nextAutoSourceAt = 0;
+  let lastAutoSourceAt = 0;
+  let autoSourceRunning = false;
   let lastStateWriteAt = 0;
   let stateDirty = true;
   let configErrorLogged = false;
@@ -525,6 +596,10 @@ function createEngine(options = {}) {
       setupNeeded: Boolean(state.setupNeeded),
       engine: { ...state.engine },
       fnv: { ...state.fnv, matchedLibraries: state.fnv.matchedLibraries.map((item) => ({ ...item })) },
+      autoSource: {
+        ...state.autoSource,
+        lastResult: state.autoSource.lastResult ? { ...state.autoSource.lastResult } : null,
+      },
       paths: { ...state.paths },
     };
   }
@@ -966,6 +1041,9 @@ function createEngine(options = {}) {
           case 'migrate':
             result = await handleMigrate(payload);
             break;
+          case 'auto-source':
+            result = await handleAutoSource(payload);
+            break;
           default:
             throw new Error(`未知任务类型: ${action || '(空)'}`);
         }
@@ -1213,6 +1291,240 @@ function createEngine(options = {}) {
             }))
           : [],
     };
+  }
+
+  // ------------------------------------------------- auto source repair ----
+  /** 读取 config.sources 为 [{key,name,url}]（过滤无效项并归一化） */
+  function readConfiguredSources(config) {
+    const list = Array.isArray(config && config.sources) ? config.sources : [];
+    return list
+      .filter((item) => item && typeof item.url === 'string' && /^https?:\/\//i.test(item.url))
+      .map((item, index) => ({
+        key: typeof item.key === 'string' && item.key ? item.key : `env_${index}`,
+        name:
+          typeof item.name === 'string' && item.name.trim()
+            ? item.name.trim()
+            : sourceManager.hostNameOf(item.url),
+        url: sourceManager.normalizeBase(item.url),
+      }))
+      .filter((item) => Boolean(item.url));
+  }
+
+  /** 原子写 config.json（保持 600 权限；引擎与 Web 都会写，最后一步重读校验由调用方负责） */
+  function writeConfigSafe(next) {
+    atomicWriteJson(paths.config, next);
+    try {
+      fs.chmodSync(paths.config, 0o600);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 归档被替换的源列表，保留最近 10 份，便于回滚 */
+  function archiveSourcesBackup(sources, reason) {
+    try {
+      const stamp = new Date(now()).toISOString().replace(/[:.]/g, '-');
+      const file = path.join(dataDir, `sources-backup-${stamp}.json`);
+      atomicWriteJson(file, {
+        at: toIso(now()),
+        reason: reason || '',
+        sources: Array.isArray(sources) ? sources : [],
+      });
+      const kept = fs
+        .readdirSync(dataDir)
+        .filter((name) => name.startsWith('sources-backup-') && name.endsWith('.json'))
+        .sort();
+      const extra = kept.length - 10;
+      for (let i = 0; i < extra; i += 1) removeFileQuiet(path.join(dataDir, kept[i]));
+    } catch (err) {
+      logger.warn(`归档采集源备份失败: ${err.message}`);
+    }
+  }
+
+  function recordAutoSource(result) {
+    state.autoSource.lastCheckAt = toIso(now());
+    state.autoSource.healthy = Number(result.healthy) || 0;
+    state.autoSource.lastError = result.ok ? '' : result.error || '自动修复失败';
+    state.autoSource.lastResult = summarizeAutoSourceResult(result);
+    markStateDirty();
+    writeState(false);
+  }
+
+  /**
+   * 采集源自动修复：
+   *   1) 探测当前 config.sources；全部失效（或健康数不足一半）时进入发现流程；
+   *   2) 候选 = 内置候选池 + config.autoSource.candidates + 远程源清单发现（TVBox→CMS API）；
+   *   3) 批量探测候选，挑选健康源；保留仍健康的现有源（名字不变）；
+   *   4) 归档旧源 → 原子写回 config.json → 触发换源迁移（原地重建 STRM，文件名不变）。
+   * options: {dryRun?, force?, reason?}
+   */
+  async function autoSourceRepair(options = {}) {
+    const dryRun = options.dryRun === true;
+    const force = options.force === true;
+    const reason = typeof options.reason === 'string' ? options.reason : 'manual';
+    const result = {
+      ok: true,
+      dryRun,
+      switched: false,
+      checked: 0,
+      healthy: 0,
+      from: [],
+      to: [],
+      migrated: 0,
+      skipped: 0,
+      failed: 0,
+      error: '',
+    };
+    const config = readConfig();
+    const auto = normalizeAutoSource(config.autoSource);
+    state.autoSource.enabled = auto.enabled;
+    if (!auto.enabled && !force) {
+      result.ok = false;
+      result.error = '自动修复未开启';
+      recordAutoSource(result);
+      return result;
+    }
+    const root = ensureStrmRoot(config);
+    if (!root) {
+      result.ok = false;
+      result.error = '未配置可用的 STRM 根目录';
+      recordAutoSource(result);
+      return result;
+    }
+    if (autoSourceRunning) {
+      result.ok = false;
+      result.error = '已有采集源检测任务在进行';
+      return result;
+    }
+    const t = now();
+    if (!force && !dryRun && t - lastAutoSourceAt < AUTO_SOURCE_MIN_INTERVAL_MS) {
+      result.ok = false;
+      result.error = '距离上次检测不足 30 分钟，稍后再试';
+      return result;
+    }
+    autoSourceRunning = true;
+    lastAutoSourceAt = t;
+    try {
+      const current = readConfiguredSources(config);
+      result.checked = current.length;
+      const currentProbes = current.length
+        ? await sourceManager.probeSources({ fetchImpl, sources: current, timeoutMs: auto.probeTimeoutMs })
+        : [];
+      const healthyCurrent = currentProbes.filter((item) => item.ok);
+      result.healthy = healthyCurrent.length;
+
+      const needDiscovery =
+        auto.discoveryEnabled &&
+        (healthyCurrent.length === 0 || healthyCurrent.length < Math.ceil(auto.maxSources / 2) || force);
+      let discoveredHealthy = [];
+      if (needDiscovery) {
+        const candidateUrls = new Set();
+        for (const item of sourceManager.DEFAULT_CANDIDATES) candidateUrls.add(sourceManager.normalizeBase(item.url));
+        for (const item of auto.candidates) candidateUrls.add(sourceManager.normalizeBase(item.url));
+        if (auto.discoveryEnabled) {
+          try {
+            const found = await sourceManager.discoverCandidates({
+              fetchImpl,
+              discoveryUrls: auto.discoveryUrls.length > 0 ? auto.discoveryUrls : undefined,
+              logger,
+              timeoutMs: Math.max(8000, auto.probeTimeoutMs),
+            });
+            for (const url of found) candidateUrls.add(sourceManager.normalizeBase(url));
+          } catch (err) {
+            logger.warn(`候选源发现异常: ${(err && err.message) || err}`);
+          }
+        }
+        for (const probe of currentProbes) candidateUrls.delete(sourceManager.normalizeBase(probe.url));
+        const candidateList = [...candidateUrls]
+          .filter(Boolean)
+          .slice(0, 40)
+          .map((url) => ({ name: '', url }));
+        if (candidateList.length > 0) {
+          const probes = await sourceManager.probeSources({
+            fetchImpl,
+            sources: candidateList,
+            timeoutMs: auto.probeTimeoutMs,
+            concurrency: 6,
+          });
+          discoveredHealthy = sourceManager.selectHealthy(probes, { maxSources: auto.maxSources });
+        }
+      }
+
+      const merged = sourceManager.mergeHealthySources(
+        healthyCurrent.map((item) => ({ name: item.name, url: item.url })),
+        discoveredHealthy,
+        auto.maxSources
+      );
+      result.from = current.map((item) => item.url);
+      result.to = merged.map((item) => item.url);
+      result.healthy = healthyCurrent.length;
+      if (merged.length === 0) {
+        result.ok = false;
+        result.error = '未找到可用采集源（当前源与候选源均不可达）';
+        recordAutoSource(result);
+        return result;
+      }
+      const fromSig = sourceManager.sourcesSignature(current);
+      const toSig = sourceManager.sourcesSignature(merged);
+      if (fromSig === toSig) {
+        result.switched = false;
+        recordAutoSource(result);
+        return result;
+      }
+      result.switched = true;
+      if (dryRun) {
+        recordAutoSource(result);
+        return result;
+      }
+      // 写前重读，避免覆盖用户在 Web 端刚改过的源
+      const fresh = readConfig();
+      if (sourceManager.sourcesSignature(readConfiguredSources(fresh)) !== fromSig) {
+        result.ok = false;
+        result.error = '采集源已被其他操作修改，本次跳过';
+        recordAutoSource(result);
+        return result;
+      }
+      archiveSourcesBackup(readConfiguredSources(fresh), reason);
+      const nextConfig = { ...fresh, sources: sourceManager.buildConfigSources(merged) };
+      writeConfigSafe(nextConfig);
+      logger.warn(
+        `采集源自动修复: 切换 ${merged.length} 个可用源（${merged
+          .map((item) => item.name || sourceManager.hostNameOf(item.url))
+          .join('、')}）`
+      );
+      const index = loadIndexSafe();
+      const migration = await runSourceMigration({
+        index,
+        root,
+        config: nextConfig,
+        mode: 'all',
+        limit: 300,
+        dryRun: false,
+      });
+      result.migrated = migration.migrated;
+      result.skipped = migration.skipped;
+      result.failed = migration.failed;
+      recordAutoSource(result);
+      return result;
+    } catch (err) {
+      result.ok = false;
+      result.error = (err && err.message) || String(err);
+      recordAutoSource(result);
+      return result;
+    } finally {
+      autoSourceRunning = false;
+    }
+  }
+
+  /** 手动触发采集源自动修复（queue action=auto-source；force 默认 true） */
+  async function handleAutoSource(payload = {}) {
+    const result = await autoSourceRepair({
+      dryRun: payload.dryRun === true,
+      force: payload.force !== false,
+      reason: 'manual',
+    });
+    if (!result.ok) throw new Error(result.error || '采集源自动修复失败');
+    return result;
   }
 
   // ------------------------------------------------------ source migration ----
@@ -1844,6 +2156,22 @@ function createEngine(options = {}) {
         logger.warn(`同步后刷新媒体库异常: ${err.message}`);
       }
 
+      // 同步错误率过高（多半是采集源被墙/失效）→ 触发采集源自动修复 + 原地重建
+      const autoCfg = normalizeAutoSource(readConfig().autoSource);
+      const errorRatio = result.checked > 0 ? result.errors / result.checked : 0;
+      if (autoCfg.enabled && result.checked > 0 && errorRatio >= 0.5) {
+        try {
+          const repair = await autoSourceRepair({ force: false, reason: 'sync-errors' });
+          if (repair.switched) {
+            logger.warn(
+              `同步错误率过高（${result.errors}/${result.checked}），已自动切换采集源并迁移 ${repair.migrated} 条`
+            );
+          }
+        } catch (err) {
+          logger.warn(`同步后采集源修复异常: ${(err && err.message) || err}`);
+        }
+      }
+
       state.engine.lastSyncAt = toIso(now());
       state.engine.lastSyncResult = { ...result };
       state.engine.lastResult = { at: toIso(now()), action: 'sync', ok: true, result: { ...result } };
@@ -1906,6 +2234,22 @@ function createEngine(options = {}) {
         nextSyncAt = now() + syncIntervalMs;
         await syncAll();
       }
+
+      // 采集源自动修复：启动后约 2 分钟首次检查，之后按 autoSource.intervalHours 周期检查
+      if (root && !autoSourceRunning) {
+        const autoCfg = normalizeAutoSource(config.autoSource);
+        state.autoSource.enabled = autoCfg.enabled;
+        if (!autoCfg.enabled) {
+          nextAutoSourceAt = 0;
+        } else if (!nextAutoSourceAt) {
+          nextAutoSourceAt = now() + 2 * 60 * 1000;
+        } else if (now() >= nextAutoSourceAt) {
+          nextAutoSourceAt = now() + autoCfg.intervalHours * 3600 * 1000;
+          autoSourceRepair({ force: false, reason: 'schedule' }).catch((err) => {
+            logger.warn(`定时采集源检测异常: ${(err && err.message) || err}`);
+          });
+        }
+      }
       writeState(false);
     } catch (err) {
       logger.error(`引擎心跳异常: ${(err && err.stack) || err}`);
@@ -1923,6 +2267,9 @@ function createEngine(options = {}) {
     const root = ensureStrmRoot(config);
     updateFnvFlags(config);
     updateSyncSchedule(config);
+    const autoCfgAtStart = normalizeAutoSource(config.autoSource);
+    state.autoSource.enabled = autoCfgAtStart.enabled;
+    nextAutoSourceAt = autoCfgAtStart.enabled ? now() + 2 * 60 * 1000 : 0;
     nextEmptyScanAt = now() + 60 * 1000;
     state.engine.startedAt = toIso(now());
     state.engine.lastTickAt = toIso(now());
@@ -1981,6 +2328,8 @@ function createEngine(options = {}) {
     handleRefresh,
     handleRemove,
     handleMigrate,
+    handleAutoSource,
+    autoSourceRepair,
     handleSync,
     handleCleanup,
     reclaimEmptyResourceDirs,

@@ -6,11 +6,12 @@ import { enqueueStrmJob, findPendingJob, readConfigPublic } from '@/lib/strm-ser
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const ACTIONS: StrmActionName[] = ['sync', 'cleanup', 'refresh', 'migrate'];
+const ACTIONS: StrmActionName[] = ['sync', 'cleanup', 'refresh', 'migrate', 'auto-source'];
 
 /**
  * 手动触发引擎动作：sync 全量增量同步 / cleanup 快扫清理 / refresh 重新同步单个条目 /
- * migrate 换源迁移（把仍指向已失效采集源的条目按当前源重新搜索并原地重写 STRM）。
+ * migrate 换源迁移（把仍指向已失效采集源的条目按当前源重新搜索并原地重写 STRM）/
+ * auto-source 采集源自动修复（探测预置源，失效时自动发现可用源并切换、重建已入库条目）。
  * 统一入队后立即返回 202；sync 已有未处理任务时直接返回已有 jobId（避免重复全量同步）。
  */
 export async function POST(req: Request) {
@@ -27,7 +28,7 @@ export async function POST(req: Request) {
 
     const action = (body as { action?: unknown } | null)?.action;
     if (typeof action !== 'string' || !ACTIONS.includes(action as StrmActionName)) {
-      return jsonError('action 只能是 sync、cleanup、refresh 或 migrate', 400);
+      return jsonError('action 只能是 sync、cleanup、refresh、migrate 或 auto-source', 400);
     }
     const actionName = action as StrmActionName;
 
@@ -38,12 +39,15 @@ export async function POST(req: Request) {
       if (!validated.ok) return jsonError(validated.error, 400);
       payload = { ...validated.value };
     }
-    // migrate 可选 dryRun（只统计不落盘）：传了就必须是布尔值，透传给引擎
-    if (actionName === 'migrate' && isPlainRecord(body) && 'dryRun' in body) {
-      if (typeof body.dryRun !== 'boolean') {
-        return jsonError('dryRun 必须是布尔值', 400);
+    // migrate / auto-source 的可选开关：传了就必须是布尔值，校验后透传给引擎
+    if (actionName === 'migrate' || actionName === 'auto-source') {
+      for (const option of ['dryRun', 'force'] as const) {
+        if (!isPlainRecord(body) || !(option in body)) continue;
+        if (typeof body[option] !== 'boolean') {
+          return jsonError(`${option} 必须是布尔值`, 400);
+        }
+        payload[option] = body[option];
       }
-      payload = { dryRun: body.dryRun };
     }
 
     const config = await readConfigPublic();

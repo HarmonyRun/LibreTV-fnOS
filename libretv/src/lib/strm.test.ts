@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_AUTO_SOURCE_INTERVAL_HOURS,
+  DEFAULT_AUTO_SOURCE_MAX_SOURCES,
   DEFAULT_FNV_BASE_URL,
   DEFAULT_SYNC_INTERVAL_HOURS,
   fnvStatus,
+  formatAutoSourceResult,
   formatMigrateResult,
   formatRemoveResult,
   formatSyncResult,
@@ -442,5 +445,127 @@ describe('formatMigrateResult', () => {
     expect(formatMigrateResult({ migrated: 2 })).toBe('迁移 2 条（跳过 0，失败 0）');
     expect(formatMigrateResult({})).toBe('');
     expect(formatMigrateResult(null)).toBe('');
+  });
+});
+
+describe('autoSource 配置（公开视图 / 部分更新）', () => {
+  it('publicStrmConfig 缺省时回退默认值（enabled / interval 6 / maxSources 4 / discovery）', () => {
+    const pub = publicStrmConfig(null);
+    expect(pub.autoSource).toEqual({
+      enabled: true,
+      intervalHours: DEFAULT_AUTO_SOURCE_INTERVAL_HOURS,
+      maxSources: DEFAULT_AUTO_SOURCE_MAX_SOURCES,
+      discoveryEnabled: true,
+    });
+  });
+
+  it('publicStrmConfig 读取已保存值，非法值回退默认', () => {
+    const pub = publicStrmConfig({
+      autoSource: { enabled: false, intervalHours: 12, maxSources: 8, discoveryEnabled: false },
+    });
+    expect(pub.autoSource).toEqual({
+      enabled: false,
+      intervalHours: 12,
+      maxSources: 8,
+      discoveryEnabled: false,
+    });
+    const bad = publicStrmConfig({ autoSource: { intervalHours: 0, maxSources: 99, enabled: 'yes' } });
+    expect(bad.autoSource).toEqual({
+      enabled: true,
+      intervalHours: DEFAULT_AUTO_SOURCE_INTERVAL_HOURS,
+      maxSources: DEFAULT_AUTO_SOURCE_MAX_SOURCES,
+      discoveryEnabled: true,
+    });
+  });
+
+  it('mergeStrmConfig 只更新提交的 autoSource 字段，其它字段与 sources 保持原值', () => {
+    const current = {
+      strmRoot: '/vol2/1000/strmdata',
+      sources: [{ name: 'A', url: 'https://a.com/api.php/provide/vod' }],
+      autoSource: { enabled: true, intervalHours: 6, maxSources: 4, discoveryEnabled: true },
+    };
+    const r = mergeStrmConfig(current, { autoSource: { enabled: false, intervalHours: 12 } });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.autoSource).toEqual({
+      enabled: false,
+      intervalHours: 12,
+      maxSources: 4,
+      discoveryEnabled: true,
+    });
+    expect(r.value.sources).toEqual(current.sources);
+    expect(r.value.strmRoot).toBe(current.strmRoot);
+  });
+
+  it('mergeStrmConfig 校验 autoSource 字段类型与范围', () => {
+    const current = { autoSource: { enabled: true, intervalHours: 6, maxSources: 4, discoveryEnabled: true } };
+    expect(mergeStrmConfig(current, { autoSource: { enabled: 'yes' } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { discoveryEnabled: 1 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { intervalHours: 0 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { intervalHours: 169 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { intervalHours: 1.5 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { maxSources: 0 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { maxSources: 11 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: { maxSources: 2.5 } }).ok).toBe(false);
+    expect(mergeStrmConfig(current, { autoSource: 'oops' }).ok).toBe(false);
+    // 合法边界
+    expect(mergeStrmConfig(current, { autoSource: { intervalHours: 1, maxSources: 10 } }).ok).toBe(true);
+  });
+
+  it('autoSource 传 undefined 视为不更新', () => {
+    const current = { autoSource: { enabled: false, intervalHours: 6 } };
+    const r = mergeStrmConfig(current, { autoSource: undefined });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.autoSource).toEqual(current.autoSource);
+  });
+});
+
+describe('formatAutoSourceResult', () => {
+  it('发生切换：输出切换源数、检查数与迁移条数', () => {
+    expect(
+      formatAutoSourceResult({
+        ok: true,
+        dryRun: false,
+        switched: true,
+        checked: 5,
+        healthy: 2,
+        from: ['https://a.com/api'],
+        to: ['https://b.com/api'],
+        migrated: 17,
+        skipped: 2,
+        failed: 0,
+        error: '',
+      })
+    ).toBe('已切换 1 个源（检查 5，迁移 17 条）');
+  });
+
+  it('未切换：输出当前健康源数', () => {
+    expect(
+      formatAutoSourceResult({ ok: true, dryRun: false, switched: false, checked: 4, healthy: 4, migrated: 0 })
+    ).toBe('源正常，未切换（健康 4 个）');
+  });
+
+  it('dryRun 预览加前缀并使用「将切换 / 预期迁移」措辞', () => {
+    expect(
+      formatAutoSourceResult({ dryRun: true, switched: true, checked: 3, from: [], to: ['a', 'b'], migrated: 5 })
+    ).toBe('试运行 · 将切换 2 个源（检查 3，预期迁移 5 条）');
+    expect(formatAutoSourceResult({ dryRun: true, switched: false, healthy: 3 })).toBe(
+      '试运行 · 源正常，未切换（健康 3 个）'
+    );
+  });
+
+  it('结果级失败（任务本身完成但引擎拒绝执行）优先展示错误', () => {
+    expect(formatAutoSourceResult({ ok: false, error: '自动修复未开启' })).toBe(
+      '自动修复失败：自动修复未开启'
+    );
+    expect(formatAutoSourceResult({ ok: false, dryRun: true, error: '已有采集源检测任务在进行' })).toBe(
+      '试运行 · 自动修复失败：已有采集源检测任务在进行'
+    );
+  });
+
+  it('空结果 / null 返回空字符串', () => {
+    expect(formatAutoSourceResult(null)).toBe('');
+    expect(formatAutoSourceResult({})).toBe('');
   });
 });

@@ -336,6 +336,17 @@ export const strmApi = {
       body: JSON.stringify({ action: 'migrate', ...opts }),
     }),
 
+  /**
+   * 采集源自动修复：探测当前预置源，失效时自动发现并切换到可用源，并原地重建已入库条目。
+   * force 表示立即执行（跳过间隔等待）；dryRun 只预览将切换的源，不写 config、不重建 STRM。
+   */
+  autoSource: (opts?: { dryRun?: boolean; force?: boolean }) =>
+    request<StrmActionResponse>('/api/strm/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'auto-source', ...opts }),
+    }),
+
   /** 已入库条目列表（来自 strm-index.json，索引缺失时为空列表） */
   entries: () => request<StrmEntriesResponse>('/api/strm/entries'),
 

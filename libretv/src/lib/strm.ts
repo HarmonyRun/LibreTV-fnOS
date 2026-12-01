@@ -8,7 +8,7 @@
  */
 
 export type StrmMediaType = 'movie' | 'tv';
-export type StrmActionName = 'sync' | 'cleanup' | 'refresh' | 'migrate';
+export type StrmActionName = 'sync' | 'cleanup' | 'refresh' | 'migrate' | 'auto-source';
 /** 队列任务类型：add 加入媒体库 / remove 从媒体库移除 / 其余为引擎动作 */
 export type StrmJobAction = 'add' | 'remove' | StrmActionName;
 
@@ -17,6 +17,14 @@ export const DEFAULT_FNV_BASE_URL = 'http://127.0.0.1:5666';
 export const DEFAULT_FNV_APP_NAME = 'trimemedia-web';
 export const SYNC_INTERVAL_MIN_HOURS = 1;
 export const SYNC_INTERVAL_MAX_HOURS = 168;
+
+/** 采集源自动修复默认值（config.json 缺省 / 字段缺失时的回退） */
+export const DEFAULT_AUTO_SOURCE_INTERVAL_HOURS = 6;
+export const DEFAULT_AUTO_SOURCE_MAX_SOURCES = 4;
+export const AUTO_SOURCE_INTERVAL_MIN_HOURS = 1;
+export const AUTO_SOURCE_INTERVAL_MAX_HOURS = 168;
+export const AUTO_SOURCE_MAX_SOURCES_MIN = 1;
+export const AUTO_SOURCE_MAX_SOURCES_MAX = 10;
 
 /** 各字段长度上限（同时用于服务端校验与前端提示） */
 export const STRM_LIMITS = {
@@ -52,6 +60,47 @@ export interface StrmFnvConfig {
   hasApiKey: boolean;
 }
 
+/** 采集源自动修复（config.autoSource）的对外视图 */
+export interface AutoSourceConfig {
+  /** 源异常时是否自动探测并切换 */
+  enabled: boolean;
+  /** 自动检测间隔（小时） */
+  intervalHours: number;
+  /** 一次最多保留 / 探测的候选源数量 */
+  maxSources: number;
+  /** 是否允许自动发现新候选源（关闭时只探测现有预置源） */
+  discoveryEnabled: boolean;
+}
+
+/** 换源任务结果（state.engine.lastResult.result 与 state.autoSource.lastResult） */
+export interface AutoSourceJobResult {
+  ok?: boolean;
+  dryRun?: boolean;
+  /** 是否实际切换了采集源（dryRun 时表示「将会切换」） */
+  switched?: boolean;
+  checked?: number;
+  /** 当前健康（探测通过）的预置源数量 */
+  healthy?: number;
+  /** 被替换掉的失效源地址 */
+  from?: string[];
+  /** 切换后的新源地址 */
+  to?: string[];
+  /** 因换源而原地重建的已入库条目数 */
+  migrated?: number;
+  skipped?: number;
+  failed?: number;
+  error?: string;
+}
+
+/** 引擎写入 state.json 的 autoSource 段（宽松读取，字段可能缺失） */
+export interface AutoSourceState {
+  enabled?: boolean;
+  lastCheckAt?: string;
+  healthy?: number;
+  lastError?: string;
+  lastResult?: AutoSourceJobResult | null;
+}
+
 export interface StrmConfigPublic {
   strmRoot: string;
   syncIntervalHours: number;
@@ -60,6 +109,7 @@ export interface StrmConfigPublic {
   /** 访问密码是否已配置（对应 config.password） */
   hasPassword: boolean;
   fnv: StrmFnvConfig;
+  autoSource: AutoSourceConfig;
 }
 
 /** POST /api/strm/config 的部分更新体：密码类字段传空字符串表示「保持原值」 */
@@ -79,6 +129,8 @@ export interface StrmConfigPatch {
     apiKey?: string;
     libraryName?: string;
   };
+  /** 采集源自动修复的部分更新（只提交需要修改的字段） */
+  autoSource?: Partial<AutoSourceConfig>;
 }
 
 // —— 队列任务 ——
@@ -168,6 +220,8 @@ export interface StrmFnvState {
 export interface StrmState {
   engine?: StrmEngineState;
   fnv?: StrmFnvState;
+  /** 采集源自动修复状态（引擎维护；未启用 / 尚未检测时可能缺失） */
+  autoSource?: AutoSourceState;
   paths?: { strmRoot?: string; indexCount?: number };
 }
 
@@ -441,6 +495,24 @@ export function forbiddenStrmRootReason(normalizedRoot: string): string | null {
   return null;
 }
 
+/** 规范化自动修复检测间隔：合法（1–168 整数）返回数字，否则 null */
+export function normalizeAutoSourceInterval(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
+  if (!Number.isInteger(n) || n < AUTO_SOURCE_INTERVAL_MIN_HOURS || n > AUTO_SOURCE_INTERVAL_MAX_HOURS) {
+    return null;
+  }
+  return n;
+}
+
+/** 规范化自动修复候选源数量：合法（1–10 整数）返回数字，否则 null */
+export function normalizeAutoSourceMaxSources(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.trim()) : NaN;
+  if (!Number.isInteger(n) || n < AUTO_SOURCE_MAX_SOURCES_MIN || n > AUTO_SOURCE_MAX_SOURCES_MAX) {
+    return null;
+  }
+  return n;
+}
+
 /**
  * 脱敏配置视图：把 password / fnv.password / fnv.secretString / fnv.apiKey
  * 替换为 hasPassword / hasSecretString / hasApiKey 布尔，缺失字段回退为默认值。
@@ -448,6 +520,7 @@ export function forbiddenStrmRootReason(normalizedRoot: string): string | null {
 export function publicStrmConfig(raw: unknown): StrmConfigPublic {
   const cfg = asRecord(raw);
   const fnv = asRecord(cfg.fnv);
+  const autoSource = asRecord(cfg.autoSource);
   return {
     strmRoot: readString(cfg.strmRoot).trim(),
     syncIntervalHours: normalizeSyncInterval(cfg.syncIntervalHours) ?? DEFAULT_SYNC_INTERVAL_HOURS,
@@ -464,6 +537,16 @@ export function publicStrmConfig(raw: unknown): StrmConfigPublic {
       hasSecretString: readString(fnv.secretString).length > 0,
       hasApiKey: readString(fnv.apiKey).length > 0,
     },
+    // 缺省视为启用（引擎侧默认自动修复），字段可只存储部分值
+    autoSource: {
+      enabled: typeof autoSource.enabled === 'boolean' ? autoSource.enabled : true,
+      intervalHours:
+        normalizeAutoSourceInterval(autoSource.intervalHours) ?? DEFAULT_AUTO_SOURCE_INTERVAL_HOURS,
+      maxSources:
+        normalizeAutoSourceMaxSources(autoSource.maxSources) ?? DEFAULT_AUTO_SOURCE_MAX_SOURCES,
+      discoveryEnabled:
+        typeof autoSource.discoveryEnabled === 'boolean' ? autoSource.discoveryEnabled : true,
+    },
   };
 }
 
@@ -471,7 +554,7 @@ export function publicStrmConfig(raw: unknown): StrmConfigPublic {
  * 合并 POST /api/strm/config 的部分更新到现有配置。
  * - 未出现的字段保持原值（含 port / sources 等引擎侧字段）；
  * - 密码类字段传空字符串表示不修改；
- * - strmRoot / syncIntervalHours / fnv.baseUrl 等按契约校验。
+ * - strmRoot / syncIntervalHours / fnv.baseUrl / autoSource 等按契约校验。
  */
 export function mergeStrmConfig(current: unknown, patch: unknown): ValidationResult<Record<string, unknown>> {
   if (!isPlainRecord(patch)) return { ok: false, error: '请求格式错误' };
@@ -571,6 +654,47 @@ export function mergeStrmConfig(current: unknown, patch: unknown): ValidationRes
         // 空字符串 = 保持原值不变
         if (value !== '') fnv[key] = value;
       }
+    }
+  }
+
+  // 采集源自动修复：只更新提交的字段，未提交的保持原值（引擎侧字段一并保留）
+  if ('autoSource' in patch) {
+    const autoSourcePatch = patch.autoSource;
+    if (autoSourcePatch !== undefined) {
+      if (!isPlainRecord(autoSourcePatch)) return { ok: false, error: 'autoSource 配置格式错误' };
+      const autoSource: Record<string, unknown> = { ...asRecord(base.autoSource) };
+
+      if ('enabled' in autoSourcePatch) {
+        if (typeof autoSourcePatch.enabled !== 'boolean') {
+          return { ok: false, error: 'autoSource.enabled 必须是布尔值' };
+        }
+        autoSource.enabled = autoSourcePatch.enabled;
+      }
+
+      if ('discoveryEnabled' in autoSourcePatch) {
+        if (typeof autoSourcePatch.discoveryEnabled !== 'boolean') {
+          return { ok: false, error: 'autoSource.discoveryEnabled 必须是布尔值' };
+        }
+        autoSource.discoveryEnabled = autoSourcePatch.discoveryEnabled;
+      }
+
+      if ('intervalHours' in autoSourcePatch) {
+        const hours = normalizeAutoSourceInterval(autoSourcePatch.intervalHours);
+        if (hours === null) {
+          return { ok: false, error: '自动修复间隔需为 1–168 之间的整数小时' };
+        }
+        autoSource.intervalHours = hours;
+      }
+
+      if ('maxSources' in autoSourcePatch) {
+        const maxSources = normalizeAutoSourceMaxSources(autoSourcePatch.maxSources);
+        if (maxSources === null) {
+          return { ok: false, error: '自动修复候选源数量需为 1–10 之间的整数' };
+        }
+        autoSource.maxSources = maxSources;
+      }
+
+      next.autoSource = autoSource;
     }
   }
 
@@ -718,4 +842,38 @@ export function formatMigrateResult(result: unknown): string {
   if (r.dryRun === true) parts.push('试运行');
   parts.push(`迁移 ${migrated} 条（跳过 ${skipped}，失败 ${failed}）`);
   return parts.join(' · ');
+}
+
+/**
+ * 采集源自动修复任务结果的可读摘要。
+ * 引擎 lastResult.result 的契约为：
+ * { ok, dryRun, switched, checked, healthy, from: string[], to: string[], migrated, skipped, failed, error }
+ * - 发生切换：「已切换 N 个源（检查 M，迁移 K 条）」（dryRun 时用「将切换 / 预期迁移」）；
+ * - 未切换：「源正常，未切换（健康 N 个）」。
+ * 空对象返回空字符串，由调用方回退到通用文案。
+ */
+export function formatAutoSourceResult(result: unknown): string {
+  const r = asRecord(result);
+  if (Object.keys(r).length === 0) return '';
+
+  const dryRun = r.dryRun === true;
+  // 引擎对「未开启 / 已有任务在跑」等守卫失败返回 ok=false（任务本身成功），优先展示错误
+  if (r.ok === false) {
+    const error = typeof r.error === 'string' && r.error ? r.error : '未知错误';
+    return `${dryRun ? '试运行 · ' : ''}自动修复失败：${error}`;
+  }
+  const switched = r.switched === true;
+  const checked = readCount(r, 'checked') ?? 0;
+  const healthy = readCount(r, 'healthy') ?? 0;
+  const migrated = readCount(r, 'migrated') ?? 0;
+  const fromCount = readArrayCount(r, 'from') ?? 0;
+  const toCount = readArrayCount(r, 'to') ?? 0;
+  const switchedCount = toCount > 0 ? toCount : fromCount;
+
+  if (!switched) {
+    return `${dryRun ? '试运行 · ' : ''}源正常，未切换（健康 ${healthy} 个）`;
+  }
+  return dryRun
+    ? `试运行 · 将切换 ${switchedCount} 个源（检查 ${checked}，预期迁移 ${migrated} 条）`
+    : `已切换 ${switchedCount} 个源（检查 ${checked}，迁移 ${migrated} 条）`;
 }

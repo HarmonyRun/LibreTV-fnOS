@@ -13,3 +13,4 @@ require('./logger.test');
 require('./fnv-client.test');
 require('./fnv-secrets.test');
 require('./engine-core.test');
+require('./source-manager.test');

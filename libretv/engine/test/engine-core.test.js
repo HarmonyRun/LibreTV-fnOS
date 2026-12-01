@@ -1028,3 +1028,169 @@ test('handleSync：migrateOnSourceChange=false 时不做换源迁移', async () 
   assert.ok(index.entries[seeded.key]);
   assert.equal(fs.readFileSync(seeded.strmPaths[0], 'utf8'), 'https://cdn.old.example.com/1.m3u8\n');
 });
+
+// —— 采集源自动修复：探测失败 → 发现可用源 → 写回 config → 原地重建 STRM ——
+
+const AUTO_DEAD = 'https://dead-source.example.com/api.php/provide/vod';
+const AUTO_GOOD_A = 'https://good-a.example.com/api.php/provide/vod';
+const AUTO_GOOD_B = 'https://good-b.example.com/api.php/provide/vod';
+
+function autoRepairFetch() {
+  const goodHosts = new Set(['good-a.example.com', 'good-b.example.com']);
+  return async (url) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'cdn.jsdelivr.net') {
+      return jsonResponse('sources:\n  - url: "https://cfg.example.com/tv.json"\n');
+    }
+    if (parsed.hostname === 'cfg.example.com') {
+      return jsonResponse({
+        sites: [
+          { type: 1, api: AUTO_GOOD_A },
+          { type: 1, api: AUTO_GOOD_B },
+        ],
+      });
+    }
+    if (goodHosts.has(parsed.hostname)) {
+      const ids = parsed.searchParams.get('ids');
+      if (ids) {
+        return jsonResponse({
+          code: 1,
+          list: [
+            {
+              vod_id: ids,
+              vod_name: '换源测试剧',
+              vod_year: '2026',
+              vod_play_from: 'lzm3u8',
+              vod_play_url: '第01集$https://cdn.good.example.com/1.m3u8#第02集$https://cdn.good.example.com/2.m3u8',
+            },
+          ],
+        });
+      }
+      const wd = parsed.searchParams.get('wd') || '';
+      if (wd === '换源测试剧') {
+        return jsonResponse({ code: 1, list: [{ vod_id: 9001, vod_name: '换源测试剧', vod_year: '2026' }] });
+      }
+      return jsonResponse({
+        code: 1,
+        list: [
+          { vod_id: 1, vod_name: '电影A', vod_year: '2026' },
+          { vod_id: 2, vod_name: '电影B', vod_year: '2025' },
+        ],
+      });
+    }
+    throw new Error('fetch failed');
+  };
+}
+
+function seedDeadSourceEntry(dir, root) {
+  const seasonDir = path.join(root, '换源测试剧 (2026)', 'Season 01');
+  fs.mkdirSync(seasonDir, { recursive: true });
+  const strmPaths = [];
+  const lastKnownUrls = [];
+  for (let i = 1; i <= 2; i += 1) {
+    const file = path.join(seasonDir, `换源测试剧 - S01E0${i}.strm`);
+    fs.writeFileSync(file, `https://cdn.dead.example.com/${i}.m3u8\n`, 'utf8');
+    strmPaths.push(file);
+    lastKnownUrls.push(`https://cdn.dead.example.com/${i}.m3u8`);
+  }
+  const index = indexStore.createEmptyIndex();
+  indexStore.upsertEntry(index, {
+    type: 'tv',
+    title: '换源测试剧',
+    year: '2026',
+    sourceName: '死源',
+    sourceApiBase: AUTO_DEAD,
+    vodId: '111',
+    strmPaths,
+    lastKnownUrls,
+    lastSyncedAt: new Date().toISOString(),
+    consecutiveFailures: 0,
+    lastError: '',
+  });
+  indexStore.saveIndex(dir, index);
+  return { strmPaths };
+}
+
+function autoSourceConfig() {
+  return {
+    sources: [{ key: 'env_0', name: '死源', url: AUTO_DEAD }],
+    autoSource: {
+      enabled: true,
+      intervalHours: 6,
+      maxSources: 2,
+      discoveryEnabled: true,
+      probeTimeoutMs: 3000,
+      discoveryUrls: ['https://cdn.jsdelivr.net/gh/TVboxorg/TVbox@main/sources.yaml'],
+    },
+  };
+}
+
+test('autoSourceRepair：全部源失效时自动发现并切换，写回 config 并原地重建 STRM', async () => {
+  const { dir, engine, root } = makeEngine(autoRepairFetch(), autoSourceConfig());
+  const seeded = seedDeadSourceEntry(dir, root);
+
+  const result = await engine.autoSourceRepair({ force: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.switched, true);
+  assert.equal(result.dryRun, false);
+  assert.equal(result.migrated, 1);
+  assert.equal(result.to.length, 2);
+  assert.deepEqual(new Set(result.to), new Set([AUTO_GOOD_A, AUTO_GOOD_B]));
+
+  // config.json 已写回健康源
+  const config = readJson(path.join(dir, 'config.json'));
+  assert.equal(config.sources.length, 2);
+  assert.deepEqual(
+    config.sources.map((item) => item.url).sort(),
+    [AUTO_GOOD_A, AUTO_GOOD_B].sort()
+  );
+  assert.deepEqual(config.sources.map((item) => item.key), ['env_0', 'env_1']);
+
+  // 旧源已归档备份
+  const backups = fs.readdirSync(dir).filter((name) => name.startsWith('sources-backup-'));
+  assert.ok(backups.length >= 1, '应生成 sources-backup-*.json');
+
+  // 索引切换到新源、文件名/路径不变、内容换成新源地址
+  const index = readJson(path.join(dir, 'strm-index.json'));
+  const newKey = indexStore.entryKey(AUTO_GOOD_A, '9001');
+  assert.ok(index.entries[newKey], '索引应切到新源 key');
+  assert.equal(index.entries[indexStore.entryKey(AUTO_DEAD, '111')], undefined);
+  assert.deepEqual(index.entries[newKey].strmPaths, seeded.strmPaths);
+  assert.equal(fs.readFileSync(seeded.strmPaths[0], 'utf8'), 'https://cdn.good.example.com/1.m3u8\n');
+
+  // state.autoSource 记录
+  const state = readJson(path.join(dir, 'state.json'));
+  assert.equal(state.autoSource.enabled, true);
+  assert.equal(state.autoSource.healthy, 0);
+  assert.equal(state.autoSource.lastResult.switched, true);
+  assert.equal(state.autoSource.lastResult.migrated, 1);
+});
+
+test('autoSourceRepair：dryRun 只返回将切换的源，不写配置/索引/文件', async () => {
+  const { dir, engine, root } = makeEngine(autoRepairFetch(), autoSourceConfig());
+  const seeded = seedDeadSourceEntry(dir, root);
+
+  const result = await engine.autoSourceRepair({ force: true, dryRun: true });
+  assert.equal(result.ok, true);
+  assert.equal(result.switched, true);
+  assert.equal(result.dryRun, true);
+  assert.deepEqual(new Set(result.to), new Set([AUTO_GOOD_A, AUTO_GOOD_B]));
+
+  const config = readJson(path.join(dir, 'config.json'));
+  assert.deepEqual(config.sources.map((item) => item.url), [AUTO_DEAD]);
+  const index = readJson(path.join(dir, 'strm-index.json'));
+  assert.ok(index.entries[indexStore.entryKey(AUTO_DEAD, '111')]);
+  assert.equal(fs.readFileSync(seeded.strmPaths[0], 'utf8'), 'https://cdn.dead.example.com/1.m3u8\n');
+  assert.equal(fs.readdirSync(dir).filter((name) => name.startsWith('sources-backup-')).length, 0);
+});
+
+test('autoSourceRepair：非 force 且冷却中时不再重复检测', async () => {
+  const { dir, engine, root } = makeEngine(autoRepairFetch(), autoSourceConfig());
+  seedDeadSourceEntry(dir, root);
+  const first = await engine.autoSourceRepair({ force: true });
+  assert.equal(first.switched, true);
+
+  const second = await engine.autoSourceRepair({ force: false });
+  assert.equal(second.ok, false);
+  assert.match(second.error, /30 分钟|不足/);
+});

@@ -390,3 +390,51 @@ describe('订阅整体开关', () => {
     expect(isInDisabledSubscription(store(), 'manual_0')).toBe(false);
   });
 });
+
+describe('setEnvSources 自动换源后的浏览器端同步', () => {
+  beforeEach(() => {
+    useAppStore.setState({
+      envSources: [],
+      envKeysSeen: [],
+      selectedKeys: [],
+      sourceHealth: {},
+    });
+  });
+
+  it('首次出现的预置源自动勾选', () => {
+    store().setEnvSources([
+      { key: 'env_0', name: 'A', url: 'https://a.example.com/api.php/provide/vod' },
+    ]);
+    expect(store().envSources).toHaveLength(1);
+    expect(store().selectedKeys).toContain('env_0');
+  });
+
+  it('同 key URL 变化（引擎自动换源）：清旧健康记录并重新勾选', () => {
+    const oldUrl = 'https://old.example.com/api.php/provide/vod';
+    const newUrl = 'https://new.example.com/api.php/provide/vod';
+    store().setEnvSources([{ key: 'env_0', name: '旧源', url: oldUrl }]);
+    store().recordSourceHealth([{ sourceKey: 'env_0', ok: false, error: '超时', list: [] }]);
+    // 模拟用户曾手动取消勾选：换源后仍应重新勾选
+    store().toggleSourceSelected('env_0');
+    expect(store().selectedKeys).not.toContain('env_0');
+    expect(store().sourceHealth.env_0).toBeDefined();
+
+    store().setEnvSources([{ key: 'env_0', name: '新源', url: newUrl }]);
+
+    expect(store().envSources[0]).toMatchObject({ name: '新源', url: newUrl });
+    expect(store().sourceHealth.env_0).toBeUndefined();
+    expect(store().selectedKeys).toContain('env_0');
+  });
+
+  it('URL 未变化时保留健康记录与用户取消勾选状态', () => {
+    const url = 'https://a.example.com/api.php/provide/vod';
+    store().setEnvSources([{ key: 'env_0', name: 'A', url }]);
+    store().recordSourceHealth([{ sourceKey: 'env_0', ok: false, error: '超时', list: [] }]);
+    store().toggleSourceSelected('env_0');
+
+    store().setEnvSources([{ key: 'env_0', name: 'A（改名）', url }]);
+
+    expect(store().sourceHealth.env_0).toBeDefined();
+    expect(store().selectedKeys).not.toContain('env_0');
+  });
+});

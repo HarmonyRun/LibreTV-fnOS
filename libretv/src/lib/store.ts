@@ -376,10 +376,28 @@ export const useAppStore = create<AppState>()(
           const src = list.find((s) => s.key === k);
           return !src?.isAdult || !get().yellowFilter;
         });
+        // 同一 key 的 URL 变化 = 引擎自动换源写回了新地址（或 config.json 更新过）：
+        // 清掉旧 URL 的健康记录（否则新源会被历史「已停用」状态挡住），并重新勾选，
+        // 让浏览器端在引擎改完 config 后无需重启即可使用新源。
+        const prevEnv = get().envSources;
+        const changedKeys = list
+          .filter((s) => {
+            const prev = prevEnv.find((p) => p.key === s.key);
+            return prev !== undefined && prev.url !== s.url;
+          })
+          .map((s) => s.key);
+        const selected = new Set([...get().selectedKeys, ...toSelect, ...changedKeys]);
+        let sourceHealth = get().sourceHealth;
+        if (changedKeys.length > 0) {
+          const nextHealth = { ...sourceHealth };
+          for (const key of changedKeys) delete nextHealth[key];
+          sourceHealth = nextHealth;
+        }
         set({
           envSources: list,
           envKeysSeen: [...get().envKeysSeen, ...freshKeys],
-          selectedKeys: [...get().selectedKeys, ...toSelect],
+          selectedKeys: [...selected],
+          sourceHealth,
         });
       },
 
