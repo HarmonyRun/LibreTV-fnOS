@@ -61,6 +61,20 @@ test('parsePlayUrl：$$$ 分线路、# 分集、$ 分名称与 URL', () => {
   assert.equal(lines[1].name, 'liangzi');
 });
 
+test('parsePlayUrl：集标题/线路名都没写季号时用剧名季号兜底', () => {
+  const lines = cms.parsePlayUrl(
+    '第01集$https://cdn.example.com/1.m3u8#第02集$https://cdn.example.com/2.m3u8',
+    { sourceApiBase: API, playFrom: 'lzm3u8', fallbackSeason: 2 }
+  );
+  assert.deepEqual(
+    lines[0].episodes.map((ep) => ({ season: ep.season, episode: ep.episode })),
+    [
+      { season: 2, episode: 1 },
+      { season: 2, episode: 2 },
+    ]
+  );
+});
+
 test('choosePlayLine：多线路时优先选 m3u8 在第二条的线路（Lead 实测场景）', () => {
   const lines = cms.parsePlayUrl(
     'HD中字$https://vip.example.com/share/854d9fca$$$HD中字$https://vip.example.com/20220325/489/index.m3u8',
@@ -153,6 +167,30 @@ test('fetchDetail：中文被 \\u 转义时仍能正常解析，第01集 → S01
     [
       { season: 1, episode: 1 },
       { season: 1, episode: 2 },
+    ]
+  );
+});
+
+test('fetchDetail：剧名含「第二季」时集号补上季号（第01集 → S02E01）', async () => {
+  const detail = await cms.fetchDetail({
+    sourceApiBase: API,
+    vodId: '66696',
+    fetchImpl: async () =>
+      jsonResponse(
+        vodJson({
+          vod_name: '庆余年第二季',
+          vod_year: '2024',
+          vod_play_from: 'lzm3u8',
+          vod_play_url: '第01集$https://cdn.example.com/1.m3u8#第02集$https://cdn.example.com/2.m3u8',
+        })
+      ),
+  });
+  assert.equal(detail.ok, true);
+  assert.deepEqual(
+    detail.chosenLine.episodes.map((ep) => ({ season: ep.season, episode: ep.episode })),
+    [
+      { season: 2, episode: 1 },
+      { season: 2, episode: 2 },
     ]
   );
 });

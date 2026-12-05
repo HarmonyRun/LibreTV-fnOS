@@ -5,6 +5,8 @@
  *
  * 电影：<root>/<片名> (<年份>)/<片名> (<年份>).strm
  * 剧集：<root>/<剧名> (<年份>)/Season NN/<剧名> - SxxExx.strm
+ *       剧名已写明季号（如「庆余年第二季」「Season 2」）时，一季一目录，
+ *       不再多套一层 Season NN：<root>/<剧名> (<年份>)/<剧名> - SxxExx.strm
  * 年份缺失时省略 " (<年份>)"；季号默认 01；无法解析集号时按数组序 1..N。
  */
 
@@ -76,13 +78,47 @@ function movieRelativePath(title, year) {
   return path.join(base, `${base}.strm`);
 }
 
+/**
+ * 已按「一季一目录」扁平存放、但剧名本身不含季号的旧条目（兼容保留）。
+ * 不做这个兜底的话，下一次同步会把它们移回 Season 01。
+ */
+const LEGACY_FLAT_TITLES = new Set(['现在就出发']);
+
+/** 剧名末尾的 1–2 位阿拉伯数字（「问心2」→ 2）；纯年份（1983/2026）与「The 100」不算 */
+const TITLE_TRAILING_SEASON_RE = /^(.*?)(?<!\d)(\d{1,2})$/;
+
+/**
+ * 从「剧名」而不是「单集标题」解析季号：
+ *   1) 显式写法：第x季 / Season x / SxxExx；
+ *   2) 末尾数字：问心2、欢乐颂5、大江大河2（排除 4 位年份，避免 1983/2026 误判）。
+ * 返回 null 表示剧名没有写明季号。
+ */
+function extractTitleSeason(text) {
+  const src = text === undefined || text === null ? '' : String(text).trim();
+  if (!src) return null;
+  const explicit = extractSeason(src);
+  if (explicit !== null) return explicit;
+  const match = src.match(TITLE_TRAILING_SEASON_RE);
+  if (!match) return null;
+  const base = match[1].trim();
+  const season = Number(match[2]);
+  if (!base || !Number.isFinite(season) || season < 1) return null;
+  return season;
+}
+
 /** 剧集相对路径 */
 function episodeRelativePath(title, year, season, episode) {
   const name = safeName(title);
   const y = normalizeYear(year);
   const folder = y ? `${name} (${y})` : name;
-  const seasonNo = pad2(season);
+  // 根目录名已写明第几季时，季号以目录名为准（如「庆余年第二季」→ S02），
+  // 并省略 Season NN 这一层：一季一个根目录，再套 Season 只会产生误导。
+  const titleSeason = extractTitleSeason(name);
+  const seasonNo = pad2(titleSeason === null ? season : titleSeason);
   const code = `S${seasonNo}E${pad2(episode)}`;
+  if (titleSeason !== null || LEGACY_FLAT_TITLES.has(name)) {
+    return path.join(folder, `${name} - ${code}.strm`);
+  }
   return path.join(folder, `Season ${seasonNo}`, `${name} - ${code}.strm`);
 }
 
@@ -225,6 +261,7 @@ module.exports = {
   formatEpisodeCode,
   cnToNumber,
   extractSeason,
+  extractTitleSeason,
   extractEpisode,
   extractSeasonEpisode,
   parseSeasonEpisode,

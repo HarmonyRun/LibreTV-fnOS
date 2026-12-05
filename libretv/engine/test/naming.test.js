@@ -46,6 +46,44 @@ test('剧集路径：Season NN 与 SxxExx 两位补零', () => {
   assert.equal(naming.episodeRelativePath('无年份剧', '', 1, 1), path.join('无年份剧', 'Season 01', '无年份剧 - S01E01.strm'));
 });
 
+test('剧集路径：根目录名已写明季号时不再嵌套 Season NN，且季号以目录名为准', () => {
+  assert.equal(
+    naming.episodeRelativePath('庆余年第二季', '2024', 1, 1),
+    path.join('庆余年第二季 (2024)', '庆余年第二季 - S02E01.strm')
+  );
+  assert.equal(
+    naming.episodeRelativePath('庆余年 第一季', '2019', 2, 5),
+    path.join('庆余年 第一季 (2019)', '庆余年 第一季 - S01E05.strm')
+  );
+  assert.equal(
+    naming.episodeRelativePath('Season 2', '', 1, 3),
+    path.join('Season 2', 'Season 2 - S02E03.strm')
+  );
+  // 末尾数字也是常见季号写法
+  assert.equal(
+    naming.episodeRelativePath('问心2', '2026', 1, 1),
+    path.join('问心2 (2026)', '问心2 - S02E01.strm')
+  );
+  // 兼容：已扁平存放、但标题不含季号的旧综艺
+  assert.equal(
+    naming.episodeRelativePath('现在就出发', '2023', 1, 7),
+    path.join('现在就出发 (2023)', '现在就出发 - S01E07.strm')
+  );
+});
+
+test('extractTitleSeason：显式季号 / 末尾数字 / 排除年份与普通数字', () => {
+  assert.equal(naming.extractTitleSeason('庆余年第二季'), 2);
+  assert.equal(naming.extractTitleSeason('Season 3'), 3);
+  assert.equal(naming.extractTitleSeason('问心2'), 2);
+  assert.equal(naming.extractTitleSeason('欢乐颂5'), 5);
+  assert.equal(naming.extractTitleSeason('大江大河12'), 12);
+  assert.equal(naming.extractTitleSeason('你好1983'), null);
+  assert.equal(naming.extractTitleSeason('交锋2026'), null);
+  assert.equal(naming.extractTitleSeason('The 100'), null);
+  assert.equal(naming.extractTitleSeason('斗罗大陆2：绝世唐门'), null);
+  assert.equal(naming.extractTitleSeason('问心'), null);
+});
+
 test('季集解析：SxxExx / 第x季 / Season x / 第x集 / EPx / 纯数字', () => {
   assert.deepEqual(
     (({ season, episode }) => ({ season, episode }))(naming.parseSeasonEpisode('S02E07')),

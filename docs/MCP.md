@@ -120,6 +120,8 @@ node mcp/stdio-bridge.js --url http://<NAS-IP>:8092/mcp --token <MCP_TOKEN>
 - 所有 MCP 请求必须携带 Bearer Token；Token 仅在登录 LibreTV 后可查看/重置；
 - `remove_from_library` 删除的是 **STRM 根目录内的资源目录**（如 `strmdata/庆余年 (2019)`）：
   默认递归删除整个目录；传 `season` 时只删除该季目录（如 `Season 01`）。
+  剧名已写明季号、采用扁平目录的条目（如 `庆余年第二季 (2024)`），其资源目录本身就是该季，
+  传对应 `season` 会删除整个目录，传错季号会报错并提示目录内实际季号。
   删除前会校验目标在 STRM 根目录内且不是根目录本身；`all=false` 时匹配到多个资源目录会要求确认，
   可先用 `dryRun=true` 预览将删除的目录与文件数；
 - 令牌泄露时立即在设置页「重新生成」；

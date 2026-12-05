@@ -196,7 +196,8 @@ LibreTV-fnOS 把开源 LibreTV 封装为飞牛 OS 原生 FPK，并在同一个 N
 1. 页面提示“已加入，稍后出现在影视库中”；
 2. 后台生成 `.strm`：
    - 电影：`strmdata/片名 (年份)/片名 (年份).strm`
-   - 剧集：`strmdata/剧名 (年份)/Season 01/剧名 - S01E01.strm`
+   - 剧集：`strmdata/剧名 (年份)/剧名 - S01E01.strm`；剧名已写明季号时不再套 `Season NN`，
+     剧名不含季号时仍为 `strmdata/剧名 (年份)/Season 01/剧名 - S01E01.strm`
 3. 自动更新索引并触发飞牛影视扫描；
 4. 在设置 → 媒体库 → 运行状态里可看到索引条目增加。
 

@@ -133,6 +133,37 @@ test('handleAdd：剧集生成 Season NN/SxxExx 文件并支持中文集名', as
   assert.equal(fs.existsSync(path.join(root, '庆余年 (2019)', 'Season 01', '庆余年 - S01E03.strm')), true);
 });
 
+test('handleAdd：剧名已写明季号时直接放在剧名目录，季号取剧名（S02）', async () => {
+  const { engine, root } = makeEngine(async () =>
+    jsonResponse({
+      code: 1,
+      list: [
+        vod(
+          '庆余年第二季',
+          '2024',
+          '第01集$https://cdn.example.com/1.m3u8#第02集$https://cdn.example.com/2.m3u8'
+        ),
+      ],
+    })
+  );
+  const result = await engine.handleAdd({
+    sourceApiBase: API,
+    sourceName: '示例源',
+    vodId: '66696',
+    vodName: '庆余年第二季',
+    vodYear: '2024',
+    type: 'tv',
+  });
+  const folder = path.join(root, '庆余年第二季 (2024)');
+  assert.deepEqual(result.strmPaths, [
+    path.join(folder, '庆余年第二季 - S02E01.strm'),
+    path.join(folder, '庆余年第二季 - S02E02.strm'),
+  ]);
+  assert.equal(fs.existsSync(path.join(folder, 'Season 01')), false);
+  assert.equal(fs.existsSync(path.join(folder, '庆余年第二季 - S02E01.strm')), true);
+  assert.equal(fs.existsSync(path.join(folder, '庆余年第二季 - S02E02.strm')), true);
+});
+
 test('handleAdd：所选线路无 m3u8 时仍生成，同时在索引标记 warnings', async () => {
   const { dir, engine, root } = makeEngine(async () =>
     jsonResponse({
@@ -781,6 +812,39 @@ test('handleRemove：season 模式只删该季目录，其余季保留并裁剪�
   const entry = readJson(path.join(dir, 'strm-index.json')).entries[key];
   assert.deepEqual(entry.strmPaths, [s1]);
   assert.deepEqual(entry.lastKnownUrls, ['https://cdn.example.com/e1.m3u8']);
+});
+
+test('handleRemove：扁平布局（剧名含季号）按 season 删除时整目录即该季', async () => {
+  const { dir, engine, root } = makeEngine(async () => jsonResponse({ code: 1, list: [] }));
+  const resourceDir = path.join(root, '庆余年第二季 (2024)');
+  const s2 = path.join(resourceDir, '庆余年第二季 - S02E01.strm');
+  fs.mkdirSync(path.dirname(s2), { recursive: true });
+  fs.writeFileSync(s2, 'https://cdn.example.com/e1.m3u8\n', 'utf8');
+  const key = indexStore.entryKey(API, '7202');
+  const index = indexStore.createEmptyIndex();
+  indexStore.upsertEntry(index, {
+    type: 'tv',
+    title: '庆余年第二季',
+    year: '2024',
+    sourceName: '源',
+    sourceApiBase: API,
+    vodId: '7202',
+    strmPaths: [s2],
+    lastKnownUrls: ['https://cdn.example.com/e1.m3u8'],
+    lastSyncedAt: new Date().toISOString(),
+    consecutiveFailures: 0,
+    lastError: '',
+  });
+  indexStore.saveIndex(dir, index);
+
+  await assert.rejects(() => engine.handleRemove({ key, season: 1 }), /扁平目录/);
+
+  const result = await engine.handleRemove({ key, season: 2 });
+  assert.equal(result.ok, true);
+  assert.equal(result.mode, 'season');
+  assert.deepEqual(result.deletedDirs, [resourceDir]);
+  assert.equal(fs.existsSync(resourceDir), false);
+  assert.equal(readJson(path.join(dir, 'strm-index.json')).entries[key], undefined);
 });
 
 test('processQueueOnce：remove 任务被消费并通过 lastResult 暴露计数', async () => {

@@ -156,6 +156,9 @@ engine ── 拉 CMS 详情 → 生成/覆写 .strm → 原子写 strm-index.js
 
 - 电影：`<STRM_ROOT>/<片名> (<年份>)/<片名> (<年份>).strm`
 - 剧集：`<STRM_ROOT>/<剧名> (<年份>)/Season NN/<剧名> - SxxExx.strm`
+  - 剧名已写明季号时（`第x季` / `Season x` / 末尾 1–2 位数字，如「问心2」）一季一目录，省略 `Season NN` 层，
+    直接生成 `<STRM_ROOT>/<剧名> (<年份>)/<剧名> - SxxExx.strm`，季号取剧名（如「庆余年第二季」→ `S02`）。
+  - 剧名不含季号时保留 `Season NN`，支持同一目录内的多季合集。
 - 年份缺失时省略 ` (<年份>)`；季号默认 `01`；集号无法解析时按数组序 1..N。
 - 非法文件名字符 `\ / : * ? " < > |` 替换为全角安全字符（`＼ ／ ： ＊ ？ ＂ ＜ ＞ ｜`），
   控制字符替换为空格，去掉首尾空格与点，空标题回退 `Untitled`。
@@ -387,7 +390,7 @@ node engine/cli.js cleanup --data-dir /tmp/libretv-strm-e2e
 /tmp/libretv-strm-e2e/strm/
 ├── 沙丘 (2020)/沙丘 (2020).strm
 │   └── https://vip1.lz-cdn1.com/20220325/489_5e94e9e8/index.m3u8
-└── 庆余年 第一季 (2019)/Season 01/
+└── 庆余年 第一季 (2019)/
     ├── 庆余年 第一季 - S01E01.strm
     │   └── https://vip.dytt-tvs.com/20251221/8140_e2db7186/index.m3u8
     ├── ...（共 46 集）

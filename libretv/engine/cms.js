@@ -152,6 +152,12 @@ function parsePlayUrl(playUrl, options = {}) {
   if (!raw) return [];
   const sourceApiBase = str(options.sourceApiBase);
   const playFrom = str(options.playFrom);
+  // 剧名里写明的季号（如「庆余年第二季」）作为集标题/线路名都没写季号时的兜底
+  const rawFallbackSeason = options.fallbackSeason;
+  const fallbackSeason =
+    typeof rawFallbackSeason === 'number' && Number.isFinite(rawFallbackSeason)
+      ? Math.trunc(rawFallbackSeason)
+      : null;
   const fromParts = playFrom ? playFrom.split('$$$') : [];
   const lineSegments = raw.split('$$$');
   const lines = [];
@@ -176,11 +182,12 @@ function parsePlayUrl(playUrl, options = {}) {
       }
       const resolved = resolveUrl(url, sourceApiBase);
       if (!resolved) continue;
-      // 解析顺序：集标题 → 线路名 → 默认值；季号默认 1，集号默认数组序
+      // 解析顺序：集标题 → 线路名 → 剧名季号 → 默认值；季号默认 1，集号默认数组序
       const parsedTitle = naming.extractSeasonEpisode(title);
       const lineSeason = naming.extractSeason(lineName);
       let season = parsedTitle.season;
       if (season === null) season = lineSeason;
+      if (season === null) season = fallbackSeason;
       if (season === null) season = 1;
       let episode = parsedTitle.episode;
       if (episode === null) episode = episodes.length + 1;
@@ -328,7 +335,11 @@ function parseDetailPayload(data, options = {}) {
   const year = naming.normalizeYear(rawVod.vod_year || rawVod.vod_pubdate || rawVod.vod_year_text || '');
   const playUrl = str(rawVod.vod_play_url) || str(rawVod.vod_playurl);
   const playFrom = str(rawVod.vod_play_from) || str(rawVod.vod_playfrom);
-  const lines = parsePlayUrl(playUrl, { playFrom, sourceApiBase });
+  const lines = parsePlayUrl(playUrl, {
+    playFrom,
+    sourceApiBase,
+    fallbackSeason: naming.extractTitleSeason(title),
+  });
   const chosenLine = choosePlayLine(lines);
   const chosenUrls = chosenLine ? chosenLine.episodes.map((ep) => ep.url) : [];
   const warnings = [];

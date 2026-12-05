@@ -85,6 +85,16 @@ function listSeasonDirs(resourceRoot) {
   return out.sort((a, b) => a.season - b.season || a.name.localeCompare(b.name));
 }
 
+/** 扁平布局（剧名已含季号）的 `.strm` 文件名中出现的季号集合 */
+function seasonsFromStrmPaths(paths) {
+  const seasons = new Set();
+  for (const p of Array.isArray(paths) ? paths : []) {
+    const match = /S(\d{1,2})E\d+/i.exec(path.basename(String(p)));
+    if (match) seasons.add(Number(match[1]));
+  }
+  return [...seasons].sort((a, b) => a - b);
+}
+
 /** 递归统计目录内文件数（失败返回 0） */
 function countFilesRecursive(dir) {
   let count = 0;
@@ -205,14 +215,29 @@ function planRemoval({ entries, root, args = {} } = {}) {
     const [onlyRoot] = rootEntries.keys();
     const seasons = listSeasonDirs(onlyRoot);
     const hit = seasons.filter((s) => s.season === seasonNum);
-    if (!hit.length) {
+    if (hit.length) {
+      dirs = hit.map((s) => s.dir);
+      mode = 'season';
+    } else if (seasons.length === 0) {
+      // 扁平布局：剧名已写明季号，资源目录本身就是该季；仅当目录内只有这一季时才整目录删除
+      const flatSeasons = seasonsFromStrmPaths(
+        (rootEntries.get(onlyRoot) || []).flatMap((entry) => entry.strmPaths || [])
+      );
+      if (flatSeasons.length === 1 && flatSeasons[0] === seasonNum) {
+        dirs = [onlyRoot];
+        mode = 'season';
+      } else {
+        return {
+          ok: false,
+          error: `未找到 Season ${seasonNum}（该条目为扁平目录，包含季：${flatSeasons.join(', ') || '未识别'}）`,
+        };
+      }
+    } else {
       return {
         ok: false,
         error: `未找到 Season ${seasonNum}（可用季：${seasons.map((s) => s.season).join(', ') || '无 Season 目录'}）`,
       };
     }
-    dirs = hit.map((s) => s.dir);
-    mode = 'season';
   } else {
     if (rootEntries.size > 1 && !all) {
       return {
