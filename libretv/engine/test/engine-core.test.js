@@ -164,6 +164,36 @@ test('handleAdd：剧名已写明季号时直接放在剧名目录，季号取�
   assert.equal(fs.existsSync(path.join(folder, '庆余年第二季 - S02E02.strm')), true);
 });
 
+test('handleAdd：日期式集号（第20230730期）按顺序生成 S01E01..，不生成 S01E20230730', async () => {
+  const { engine, root } = makeEngine(async () =>
+    jsonResponse({
+      code: 1,
+      list: [
+        vod(
+          '现在就出发',
+          '2023',
+          '第20230730期$https://cdn.example.com/1.m3u8#第20230806期$https://cdn.example.com/2.m3u8#第20230813期$https://cdn.example.com/3.m3u8'
+        ),
+      ],
+    })
+  );
+  const result = await engine.handleAdd({
+    sourceApiBase: API,
+    sourceName: '示例源',
+    vodId: '58419',
+    vodName: '现在就出发',
+    vodYear: '2023',
+    type: 'tv',
+  });
+  const folder = path.join(root, '现在就出发 (2023)');
+  assert.deepEqual(result.strmPaths, [
+    path.join(folder, '现在就出发 - S01E01.strm'),
+    path.join(folder, '现在就出发 - S01E02.strm'),
+    path.join(folder, '现在就出发 - S01E03.strm'),
+  ]);
+  assert.equal(fs.existsSync(path.join(folder, '现在就出发 - S01E20230730.strm')), false);
+});
+
 test('handleAdd：所选线路无 m3u8 时仍生成，同时在索引标记 warnings', async () => {
   const { dir, engine, root } = makeEngine(async () =>
     jsonResponse({

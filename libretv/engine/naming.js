@@ -178,6 +178,19 @@ const EPISODE_CN_RE = /第\s*([0-9零〇一二两三四五六七八九十百千]
 const EPISODE_PREFIX_RE = /\bEP?\s*(\d{1,4})\b/i;
 const EPISODE_PURE_NUMBER_RE = /^\s*(\d{1,4})\s*$/;
 
+/**
+ * 「第20230730期」这类 8 位日期不是集号，而是播出日期。
+ * 若当成集号会生成 S01E20230730，飞牛影视等刮削器无法识别为剧集，
+ * 应回退到数组序（S01E01、S01E02…）。
+ */
+function isDateLikeEpisodeNumber(value) {
+  const text = String(value === undefined || value === null ? '' : value).trim();
+  if (!/^(?:19|20)\d{6}$/.test(text)) return false;
+  const month = Number(text.slice(4, 6));
+  const day = Number(text.slice(6, 8));
+  return month >= 1 && month <= 12 && day >= 1 && day <= 31;
+}
+
 /** 只解析季号，返回 null 表示未找到 */
 function extractSeason(text) {
   const src = text === undefined || text === null ? '' : String(text);
@@ -193,20 +206,31 @@ function extractSeason(text) {
   return null;
 }
 
-/** 只解析集号，返回 null 表示未找到 */
+/** 只解析集号，返回 null 表示未找到（8 位播出日期不算集号） */
 function extractEpisode(text) {
   const src = text === undefined || text === null ? '' : String(text);
   let match = src.match(SEASON_EPISODE_RE);
-  if (match) return toPositiveInt(match[2], null);
+  if (match) {
+    const n = toPositiveInt(match[2], null);
+    return n !== null && !isDateLikeEpisodeNumber(n) ? n : null;
+  }
   match = src.match(EPISODE_CN_RE);
   if (match) {
     const n = cnToNumber(match[1]);
-    return Number.isFinite(n) ? toPositiveInt(n, null) : null;
+    if (!Number.isFinite(n)) return null;
+    const episode = toPositiveInt(n, null);
+    return episode !== null && !isDateLikeEpisodeNumber(episode) ? episode : null;
   }
   match = src.match(EPISODE_PREFIX_RE);
-  if (match) return toPositiveInt(match[1], null);
+  if (match) {
+    const n = toPositiveInt(match[1], null);
+    return n !== null && !isDateLikeEpisodeNumber(n) ? n : null;
+  }
   match = src.match(EPISODE_PURE_NUMBER_RE);
-  if (match) return toPositiveInt(match[1], null);
+  if (match) {
+    const n = toPositiveInt(match[1], null);
+    return n !== null && !isDateLikeEpisodeNumber(n) ? n : null;
+  }
   return null;
 }
 
@@ -215,7 +239,11 @@ function extractSeasonEpisode(text) {
   const src = text === undefined || text === null ? '' : String(text);
   const se = src.match(SEASON_EPISODE_RE);
   if (se) {
-    return { season: toPositiveInt(se[1], null), episode: toPositiveInt(se[2], null) };
+    const episode = toPositiveInt(se[2], null);
+    if (episode !== null && !isDateLikeEpisodeNumber(episode)) {
+      return { season: toPositiveInt(se[1], null), episode };
+    }
+    return { season: toPositiveInt(se[1], null), episode: null };
   }
   return { season: extractSeason(src), episode: extractEpisode(src) };
 }
@@ -234,7 +262,8 @@ function parseSeasonEpisode(text, fallbackEpisode, fallbackSeason) {
   const se = src.match(SEASON_EPISODE_RE);
   if (se) {
     season = toPositiveInt(se[1], null);
-    episode = toPositiveInt(se[2], null);
+    const parsed = toPositiveInt(se[2], null);
+    episode = parsed !== null && !isDateLikeEpisodeNumber(parsed) ? parsed : null;
   } else {
     season = extractSeason(src);
     episode = extractEpisode(src);
@@ -260,6 +289,7 @@ module.exports = {
   episodeRelativePath,
   formatEpisodeCode,
   cnToNumber,
+  isDateLikeEpisodeNumber,
   extractSeason,
   extractTitleSeason,
   extractEpisode,

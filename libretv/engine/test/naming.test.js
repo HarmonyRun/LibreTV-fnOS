@@ -129,6 +129,17 @@ test('季集解析：无法解析时按数组序回退', () => {
   assert.equal(parsed.episode, 5);
 });
 
+test('日期式集号：第20230730期 是播出日期，不算集号，回退数组序', () => {
+  assert.equal(naming.isDateLikeEpisodeNumber('20230730'), true);
+  assert.equal(naming.isDateLikeEpisodeNumber('20231330'), false);
+  assert.equal(naming.isDateLikeEpisodeNumber('2023'), false);
+  assert.equal(naming.extractEpisode('第20230730期'), null);
+  assert.equal(naming.extractEpisode('第12期'), 12);
+  const parsed = naming.parseSeasonEpisode('第20230730期', 7);
+  assert.equal(parsed.episode, 7);
+  assert.equal(parsed.episodeParsed, false);
+});
+
 test('cnToNumber: 中文数字', () => {
   assert.equal(naming.cnToNumber('一'), 1);
   assert.equal(naming.cnToNumber('十'), 10);

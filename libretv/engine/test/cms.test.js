@@ -75,6 +75,21 @@ test('parsePlayUrl：集标题/线路名都没写季号时用剧名季号兜底'
   );
 });
 
+test('parsePlayUrl：第YYYYMMDD期按播出顺序编号，不把日期当集号', () => {
+  const lines = cms.parsePlayUrl(
+    '第20230730期$https://cdn.example.com/a.m3u8#第20230806期$https://cdn.example.com/b.m3u8#第20230813期$https://cdn.example.com/c.m3u8',
+    { sourceApiBase: API, playFrom: 'lzm3u8' }
+  );
+  assert.deepEqual(
+    lines[0].episodes.map((ep) => ({ season: ep.season, episode: ep.episode })),
+    [
+      { season: 1, episode: 1 },
+      { season: 1, episode: 2 },
+      { season: 1, episode: 3 },
+    ]
+  );
+});
+
 test('choosePlayLine：多线路时优先选 m3u8 在第二条的线路（Lead 实测场景）', () => {
   const lines = cms.parsePlayUrl(
     'HD中字$https://vip.example.com/share/854d9fca$$$HD中字$https://vip.example.com/20220325/489/index.m3u8',
