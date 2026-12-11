@@ -1,7 +1,7 @@
 # LibreTV 飞牛 OS 原生应用（内置 STRM 自动化引擎）
 
 > **项目仓库**：<https://github.com/HarmonyRun/LibreTV-fnOS>  
-> **安装包下载**：<https://github.com/HarmonyRun/LibreTV-fnOS/releases>（Release 附件 `libretv-1.0.15.fpk`）  
+> **安装包下载**：<https://github.com/HarmonyRun/LibreTV-fnOS/releases>（Release 附件 `libretv-1.0.16.fpk`）  
 > 本项目基于开源项目 [LibreSpark/LibreTV](https://github.com/LibreSpark/LibreTV)（AGPL-3.0）二次开发，
 > 上游 fork：<https://github.com/HarmonyRun/LibreTV>。
 
@@ -13,6 +13,7 @@ FPK 应用，并在**同一进程**内内置「全自动 STRM 引擎」：
 - 播放时飞牛影视返回 **302 重定向**，客户端直连源站，**NAS 本地只占 KB 级文本**、几乎不耗流量；
 - 自动追更：源站新增剧集时，下次同步自动补写新集 STRM；空资源目录自动回收（1.0.9 新增）；
 - **采集源自动修复（1.0.15）**：采集源连接异常时自动探测并发现可用源、写回配置，把已入库条目原地重建到新源（文件名/进度保留）；设置页可开关/手动检测/预览；
+- **用户自加源保护（1.0.16）**：用户自己「添加 API」的源不再被自动替换——订阅同步不吸收同 URL 的手动源，换源迁移按条目归属跳过手加源，预置源照常自动修复；
 - **换源迁移（1.0.13）**：采集源被替换/被墙后，已入库条目自动按当前源找回同名剧集并**原地重写 STRM**（文件名不变、影视进度保留），后续追更改走新源；
 - **尊重手动删除（1.0.12）**：在飞牛影视里把整部剧删掉后，同步不再把它当“误删”补写回来；
 - **条目管理（1.0.12）**：设置页「媒体库」新增已入库条目列表与逐条「移除」（删目录 + 清索引 + 刷新影视）；
@@ -141,9 +142,9 @@ STRM 生成后，引擎会调用飞牛影视 API 对**发生变化的目录**做
 
 | 项目 | 结果 |
 |---|---|
-| `fnpack build` | ✅ 零错误，`dist/libretv-1.0.15.fpk`（51.4M，SHA256 `f7bc6b2a…`） |
+| `fnpack build`（1.0.16） | ✅ 零错误（`--nosign`，社区侧载包），`dist/libretv-1.0.16.fpk`（51.4M，SHA256 `f94a0e15…`） |
 | 安装到 /vol2、启动、`/api/auth` 200 | ✅ |
-| 引擎单测 / Web 单测 / lint / tsc | ✅ 109 / 491 / 0 / 0 |
+| 引擎单测 / Web 单测 / lint / tsc | ✅ 113 / 500 / 0 / 0 |
 | 电影「加入媒体库」→ STRM 落盘 | ✅《沙丘 (2020)》 |
 | 剧集「加入媒体库」→ 整季 SxxExx | ✅《庆余年 第一季》46 集 |
 | 6h 增量同步 + 孤儿清理 | ✅ checked=2, orphansDeleted=1 |
@@ -155,6 +156,7 @@ STRM 生成后，引擎会调用飞牛影视 API 对**发生变化的目录**做
 | **尊重手动删除（1.0.12）** | ✅ 实机整目录删除后触发同步：`manualRemoved=1 updated=0`，目录未被重建、索引移除 |
 | **换源迁移（1.0.13）** | ✅ 实机：24 条已入库条目中 17 条自动迁到新源（无尽/非凡/猫眼），`migrated=17 skipped=7 failed=0`；STRM 文件名与路径完全不变、影视 media guid 不变（播放进度保留）；迁移后同步只剩 6 条旧源条目报错 |
 | **采集源自动修复（1.0.15）** | ✅ 实机隔离环境：2 个失效源 → 发现并探测出 4 个可用源写入 config、1 条条目原地迁移（文件路径不变、内容换新 CDN，21.7s）；真实运行：4 源健康时不切换（`switched=false`）；dryRun/预览、配置接口 1–168h 校验、`sources-backup-*` 归档均通过 |
+| **用户自加源保护（1.0.16）** | ✅ 实机换源迁移 dryRun：`checked=24 migrated=10 skipped=14 userSkipped=2`（被跳过的正是手加源 hongniuzy2 的 2 条）；订阅同步不再吸收同 URL 手动源；自动修复 4 源健康时 `switched=false` |
 | **默认源修复（1.0.14）** | ✅ 实机：升级回调把旧默认源就地替换为可用源（`sources:legacy->current`，自定义源保留）；新装 `install_callback`/`main` 模板均写入新源；`config/index` 保留 |
 | **迁移后播放（1.0.13）** | ✅ 迁移后的 m3u8 直链 200、`application/vnd.apple.mpegurl`；影视定向扫描 `飞牛影视刷新成功 dirs=17` |
 | **302 播放** | ⚠️ 需人工点播确认（程序化探测受媒体服务任务状态限制，见 docs/FINAL-VERIFY.md §5、docs/VERIFY-STRM.md §4） |

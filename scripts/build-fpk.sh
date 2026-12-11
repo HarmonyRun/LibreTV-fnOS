@@ -307,7 +307,10 @@ fi
 
 step "远端 fnpack build"
 BUILD_OUT=""
-if ! BUILD_OUT="$("$SSH_WRAPPER" -r "cd '${REMOTE_DIR}' && rm -f ./*.fpk && fnpack build" 2>&1)"; then
+# fnpack 1.3.3+ 默认要求开发者证书签名；本项目发布的是社区/侧载包（历史版本均为未签名），
+# 未配置证书时用 --nosign 构建（与 1.0.15 及以前一致）。配置了证书可传 FNPACK_ARGS="" 走签名。
+FNPACK_ARGS="${FNPACK_ARGS:---nosign}"
+if ! BUILD_OUT="$("$SSH_WRAPPER" -r "cd '${REMOTE_DIR}' && rm -f ./*.fpk && fnpack build ${FNPACK_ARGS}" 2>&1)"; then
     printf '%s\n' "$BUILD_OUT"
     die "远端 fnpack build 失败"
 fi

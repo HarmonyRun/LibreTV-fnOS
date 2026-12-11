@@ -1,5 +1,5 @@
 appname               = libretv
-version               = 1.0.15
+version               = 1.0.16
 display_name          = LibreTV 影视库
 desc                  = LibreTV 影视库：内置 STRM 引擎，把 CMS 影视资源生成 .strm 文件供飞牛影视（FnV）扫描播放，支持定时增量同步与飞牛影视自动刷新。免责声明：本应用为第三方封装版本，基于开源项目 LibreTV 构建，仅用于技术学习与研究，所有片源与内容均来自第三方网络，与封装者无关。如涉及版权问题请联系删除。
 platform              = x86
@@ -8,7 +8,7 @@ maintainer            = HarmonyRun
 distributor           = HarmonyRun
 distributor_url       = https://github.com/HarmonyRun/LibreTV-fnOS
 maintainer_url        = https://github.com/HarmonyRun/LibreTV-fnOS
-changelog             = 1.0.15: 新增采集源自动修复——定时/同步异常时自动探测当前源，全部失效时从内置候选池与远程源清单发现可用源并写回配置，随后把已入库条目原地重建到新源（文件名不变、进度保留）；设置页新增开关/立即检测/预览，网页动态读取配置源无需重启
+changelog             = 1.0.16: 用户手动添加的源不再被自动替换——订阅同步不再吸收同 URL 的手动源；换源迁移按条目归属跳过用户自加源，预置源照常自动修复；新增手加源登记与前端上报，老条目按历史预置源保守推断
 desktop_uidir         = ui
 desktop_applaunchname = libretv.main
 os_min_version        = 1.1.8
