@@ -89,16 +89,36 @@ describe('订阅同步的 store 语义', () => {
     expect(store().selectedKeys).toHaveLength(0);
   });
 
-  it('与订阅同 URL 的手动源视为重复，同步后不保留双份', () => {
+  it('手动添加的源不会被订阅同步替换：保留手动条目，跳过订阅里的同 URL 条目', () => {
     useAppStore.setState({
       customAPIs: [{ key: 'manual_0', name: '手动源', url: 'https://x/api.php/provide/vod' }],
       selectedKeys: ['manual_0'],
     });
 
-    store().applySubscriptionSources('https://a.example.com/list.json', list(['https://x/api.php/provide/vod']));
+    // 订阅清单里恰好有同一个 URL（尾斜杠不同也算同一个）
+    store().applySubscriptionSources('https://a.example.com/list.json', list(['https://x/api.php/provide/vod/', 'https://y/api.php/provide/vod']));
+
+    // 手动条目原样保留（key/名称/勾选都不变），只导入订阅独有的那一条，不产生双份
+    expect(store().customAPIs.map((a) => a.key)).toEqual(['manual_0', expect.stringMatching(/^sub_/)]);
+    expect(store().customAPIs[0]).toMatchObject({ key: 'manual_0', name: '手动源' });
+    expect(store().customAPIs.map((a) => a.url)).toEqual(['https://x/api.php/provide/vod', 'https://y/api.php/provide/vod']);
+    expect(store().selectedKeys).toEqual(expect.arrayContaining(['manual_0']));
+  });
+
+  it('删除订阅不影响手动添加的源', () => {
+    const url = 'https://a.example.com/list.json';
+    useAppStore.setState({
+      customAPIs: [{ key: 'manual_0', name: '手动源', url: 'https://x/api.php/provide/vod' }],
+      selectedKeys: ['manual_0'],
+    });
+
+    store().applySubscriptionSources(url, list(['https://x/api.php/provide/vod']));
+    store().addSubscription(url, 'A');
+    store().removeSubscription(url);
 
     expect(store().customAPIs).toHaveLength(1);
-    expect(store().customAPIs[0].key.startsWith('sub_')).toBe(true);
+    expect(store().customAPIs[0]).toMatchObject({ key: 'manual_0', name: '手动源' });
+    expect(store().selectedKeys).toEqual(['manual_0']);
   });
 
   it('直播源：新导入自动启用、停用不勾回、消失的源清理启用状态但保留收藏', () => {

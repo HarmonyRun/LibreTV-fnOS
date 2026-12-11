@@ -135,6 +135,12 @@ export interface StrmConfigPatch {
 
 // —— 队列任务 ——
 
+/**
+ * 源归属：preset=部署者预置（引擎可自动换源），user=用户自己添加（引擎不得自动替换）。
+ * 记录在索引条目上，供自动换源迁移判断这条条目能不能被改写。
+ */
+export type StrmSourceKind = 'preset' | 'user';
+
 export interface StrmAddPayload {
   sourceApiBase: string;
   sourceName: string;
@@ -143,6 +149,8 @@ export interface StrmAddPayload {
   vodName: string;
   vodYear: string;
   type: StrmMediaType;
+  /** 该条目来自预置源还是用户自加源；缺省视为未知（引擎按历史预置源判断） */
+  sourceKind?: StrmSourceKind;
 }
 
 export interface StrmRefreshPayload {
@@ -354,6 +362,16 @@ export function validateAddPayload(input: unknown): ValidationResult<StrmAddPayl
     return { ok: false, error: 'type 只能是 movie 或 tv' };
   }
 
+  // 源归属（可选）：只接受 preset / user，其它值直接拒绝，避免脏值让引擎误判归属
+  const kindRaw = input.sourceKind;
+  let sourceKind: StrmSourceKind | undefined;
+  if (kindRaw !== undefined && kindRaw !== null && kindRaw !== '') {
+    if (kindRaw !== 'preset' && kindRaw !== 'user') {
+      return { ok: false, error: 'sourceKind 只能是 preset 或 user' };
+    }
+    sourceKind = kindRaw;
+  }
+
   const sourceName = stringField(input, 'sourceName', STRM_LIMITS.sourceName, 'sourceName');
   if (!sourceName.ok) return sourceName;
   const vodName = stringField(input, 'vodName', STRM_LIMITS.vodName, 'vodName');
@@ -381,6 +399,7 @@ export function validateAddPayload(input: unknown): ValidationResult<StrmAddPayl
       vodName: vodName.value,
       vodYear: vodYear.value,
       type: typeRaw,
+      ...(sourceKind ? { sourceKind } : {}),
     },
   };
 }

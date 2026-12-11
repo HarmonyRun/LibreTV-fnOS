@@ -147,6 +147,8 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
         vodName: item.name,
         vodYear: info?.year || item.year || '',
         type: detail && detail.episodes.length > 1 ? 'tv' : 'movie',
+        // 记录归属：预置源（env_xxx）由引擎自动换源；用户自加源永远不参与自动替换
+        sourceKind: item.sourceKey.startsWith('env_') ? 'preset' : 'user',
       });
       toast('已加入，稍后出现在影视库中', 'success');
     } catch (err) {

@@ -464,27 +464,30 @@ export const useAppStore = create<AppState>()(
 
       applySubscriptionSources: (subUrl, list) => {
         const prefix = subKeyPrefix(subUrl);
-        // 与订阅源 URL 相同的手动添加源视为重复，避免同步后出现双份
-        const subUrls = new Set(list.map((s) => s.url.replace(/\/+$/, '')));
-        const keptCustom = get().customAPIs.filter(
-          (a) => !keyBelongsToSubscription(a.key, prefix) && !subUrls.has(a.url.replace(/\/+$/, ''))
-        );
+        const norm = (u: string) => u.replace(/\/+$/, '');
+        // 手动添加的源（非本订阅托管）由用户完全掌控：订阅同步既不删除、也不替换它们。
+        // 与 applySubscriptionLive 的「手动源不被订阅接管」保持同一语义——用户自己加的源，
+        // 不能因为远端清单里恰好有同一个 URL 就被吸收成订阅条目（订阅一删/远端一改就跟着消失）。
+        const keptCustom = get().customAPIs.filter((a) => !keyBelongsToSubscription(a.key, prefix));
+        // 同 URL 已被手动添加时跳过订阅里的这一条：保留用户自己的名称与勾选状态，也不产生双份
+        const manualUrls = new Set(keptCustom.map((a) => norm(a.url)));
+        const wanted = list.filter((s) => !manualUrls.has(norm(s.url)));
         const prevOwned = get().customAPIs.filter((a) => keyBelongsToSubscription(a.key, prefix));
         // key 按序号重生成，勾选状态需按 url 对齐保留；用户停用的源不会被同步反复勾回
         const prevSelectedUrls = new Set(
           prevOwned
             .filter((a) => get().selectedKeys.includes(a.key))
-            .map((a) => a.url.replace(/\/+$/, ''))
+            .map((a) => norm(a.url))
         );
-        const prevUrlSet = new Set(prevOwned.map((a) => a.url.replace(/\/+$/, '')));
-        const incoming: SourceConfig[] = list.map((s, i) => ({
+        const prevUrlSet = new Set(prevOwned.map((a) => norm(a.url)));
+        const incoming: SourceConfig[] = wanted.map((s, i) => ({
           ...s,
           key: `${prefix}_${i}`,
         }));
         // 新源自动勾选（成人过滤开启时跳过成人源），已有源维持原勾选状态
         const toSelect = incoming
           .filter((s) => {
-            const u = s.url.replace(/\/+$/, '');
+            const u = norm(s.url);
             return prevUrlSet.has(u) ? prevSelectedUrls.has(u) : !s.isAdult || !get().yellowFilter;
           })
           .map((s) => s.key);

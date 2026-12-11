@@ -46,6 +46,11 @@ function normalizeEntry(raw) {
   if (Array.isArray(raw.warnings) && raw.warnings.length > 0) {
     entry.warnings = stringArray(raw.warnings);
   }
+  // 源归属：preset=部署者预置（可自动换源）/ user=用户自己添加（禁止自动替换）。
+  // 旧条目没有该字段，引擎按「历史预置源」推断，见 engine-core 的 classifyEntrySource。
+  if (raw.sourceKind === 'preset' || raw.sourceKind === 'user') {
+    entry.sourceKind = raw.sourceKind;
+  }
   return entry;
 }
 

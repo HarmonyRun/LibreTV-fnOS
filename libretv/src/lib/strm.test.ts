@@ -76,6 +76,21 @@ describe('validateAddPayload', () => {
     });
     expect(r.ok).toBe(false);
   });
+
+  it('记录源归属 sourceKind：只接受 preset / user，缺省不写', () => {
+    const base = { sourceApiBase: 'https://a.com/api', vodId: '1', type: 'movie' };
+    const preset = validateAddPayload({ ...base, sourceKind: 'preset' });
+    expect(preset.ok && preset.value.sourceKind).toBe('preset');
+    const user = validateAddPayload({ ...base, sourceKind: 'user' });
+    expect(user.ok && user.value.sourceKind).toBe('user');
+    // 缺省 / 空字符串：不落该字段（引擎按预置源历史推断）
+    const legacy = validateAddPayload(base);
+    expect(legacy.ok && 'sourceKind' in legacy.value).toBe(false);
+    const empty = validateAddPayload({ ...base, sourceKind: '' });
+    expect(empty.ok && 'sourceKind' in empty.value).toBe(false);
+    // 非法值直接拒绝
+    expect(validateAddPayload({ ...base, sourceKind: 'sub' }).ok).toBe(false);
+  });
 });
 
 describe('validateRefreshPayload', () => {

@@ -350,6 +350,17 @@ export const strmApi = {
   /** 已入库条目列表（来自 strm-index.json，索引缺失时为空列表） */
   entries: () => request<StrmEntriesResponse>('/api/strm/entries'),
 
+  /**
+   * 上报「用户自己添加的源」：引擎据此在自动换源/迁移时跳过它们，
+   * 保证手加源不会被自动替换。并集写入，幂等。
+   */
+  reportUserSources: (urls: string[]) =>
+    request<{ ok: boolean; count: number }>('/api/strm/user-sources', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ urls }),
+    }),
+
   /** 移除一个入库条目：入队后立即返回 jobId，目录删除与索引清理由引擎异步完成 */
   remove: (payload: StrmRemovePayload) =>
     request<StrmRemoveResponse>('/api/strm/remove', {

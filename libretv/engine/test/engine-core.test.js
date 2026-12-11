@@ -977,7 +977,20 @@ function migrationFetch({ oldFails = true, newVodName = '迁移测试剧', withD
   };
 }
 
-function seedOldEntry(dir, root, { vodId = '111', title = '迁移测试剧', year = '2026', episodes = 2 } = {}) {
+function seedOldEntry(
+  dir,
+  root,
+  {
+    vodId = '111',
+    title = '迁移测试剧',
+    year = '2026',
+    episodes = 2,
+    sourceKind,
+    inPresetHistory = true,
+    userSource = false,
+    sourceApiBase = MIG_OLD,
+  } = {}
+) {
   const seasonDir = path.join(root, `${title} (${year})`, 'Season 01');
   fs.mkdirSync(seasonDir, { recursive: true });
   const strmPaths = [];
@@ -989,22 +1002,39 @@ function seedOldEntry(dir, root, { vodId = '111', title = '迁移测试剧', yea
     strmPaths.push(file);
     lastKnownUrls.push(oldUrl);
   }
-  const key = indexStore.entryKey(MIG_OLD, vodId);
+  const key = indexStore.entryKey(sourceApiBase, vodId);
   const index = indexStore.createEmptyIndex();
   indexStore.upsertEntry(index, {
     type: 'tv',
     title,
     year,
     sourceName: '旧源',
-    sourceApiBase: MIG_OLD,
+    sourceApiBase,
     vodId,
     strmPaths,
     lastKnownUrls,
     lastSyncedAt: new Date().toISOString(),
     consecutiveFailures: 0,
     lastError: '',
+    ...(sourceKind ? { sourceKind } : {}),
   });
   indexStore.saveIndex(dir, index);
+  // 模拟「该源历史上确实是预置源」（归档备份里有它），用于老条目归属推断
+  if (inPresetHistory) {
+    fs.writeFileSync(
+      path.join(dir, 'sources-backup-2026-01-01T00-00-00-000Z.json'),
+      JSON.stringify({ at: '2026-01-01T00:00:00.000Z', reason: 'test', sources: [{ key: 'env_0', name: '旧源', url: sourceApiBase }] }),
+      'utf8'
+    );
+  }
+  // 模拟 Web 端上报的「用户自加源登记表」
+  if (userSource) {
+    fs.writeFileSync(
+      path.join(dir, 'user-sources.json'),
+      JSON.stringify({ updatedAt: '2026-01-01T00:00:00.000Z', urls: [sourceApiBase] }),
+      'utf8'
+    );
+  }
   return { key, strmPaths, episodeCount: episodes };
 }
 
@@ -1121,6 +1151,67 @@ test('handleSync：migrateOnSourceChange=false 时不做换源迁移', async () 
   const index = readJson(path.join(dir, 'strm-index.json'));
   assert.ok(index.entries[seeded.key]);
   assert.equal(fs.readFileSync(seeded.strmPaths[0], 'utf8'), 'https://cdn.old.example.com/1.m3u8\n');
+});
+
+test('用户自加源：条目带 sourceKind=user 时永不被自动换源替换', async () => {
+  const { dir, engine, root } = makeEngine(migrationFetch(), {
+    sources: [{ key: 'env_0', name: '新源', url: MIG_NEW }],
+  });
+  // 该源历史上做过预置源，但条目明确标为用户自加 → 仍必须跳过
+  const seeded = seedOldEntry(dir, root, { sourceKind: 'user' });
+
+  const stats = await engine.handleSync();
+  assert.equal(stats.migrated, 0);
+  const index = readJson(path.join(dir, 'strm-index.json'));
+  assert.ok(index.entries[seeded.key], '用户源条目必须保留');
+  assert.equal(index.entries[seeded.key].sourceKind, 'user');
+  assert.equal(
+    fs.readFileSync(seeded.strmPaths[0], 'utf8'),
+    'https://cdn.old.example.com/1.m3u8\n',
+    'STRM 不应被改写'
+  );
+});
+
+test('用户自加源：Web 端登记过的源即使条目没带 sourceKind 也不迁移', async () => {
+  const { dir, engine, root } = makeEngine(migrationFetch(), {
+    sources: [{ key: 'env_0', name: '新源', url: MIG_NEW }],
+  });
+  // 老条目（无 sourceKind）+ 该源在预置历史里，但用户已把同一个源登记为用户自加源
+  const seeded = seedOldEntry(dir, root, { userSource: true });
+
+  const stats = await engine.handleSync();
+  assert.equal(stats.migrated, 0);
+  const index = readJson(path.join(dir, 'strm-index.json'));
+  assert.ok(index.entries[seeded.key], '登记过的用户源条目必须保留');
+  assert.equal(fs.readFileSync(seeded.strmPaths[0], 'utf8'), 'https://cdn.old.example.com/1.m3u8\n');
+});
+
+test('未知来源：既不在预置历史也没登记的条目按用户源处理（保守不迁移）', async () => {
+  const { dir, engine, root } = makeEngine(migrationFetch(), {
+    sources: [{ key: 'env_0', name: '新源', url: MIG_NEW }],
+  });
+  const seeded = seedOldEntry(dir, root, { inPresetHistory: false });
+
+  const stats = await engine.handleSync();
+  assert.equal(stats.migrated, 0);
+  const index = readJson(path.join(dir, 'strm-index.json'));
+  assert.ok(index.entries[seeded.key], '推断不出的条目保留原样');
+  assert.equal(fs.readFileSync(seeded.strmPaths[0], 'utf8'), 'https://cdn.old.example.com/1.m3u8\n');
+});
+
+test('预置源条目照常迁移：不受用户源保护逻辑影响', async () => {
+  const { dir, engine, root } = makeEngine(migrationFetch(), {
+    sources: [{ key: 'env_0', name: '新源', url: MIG_NEW }],
+  });
+  const seeded = seedOldEntry(dir, root, { sourceKind: 'preset' });
+
+  const stats = await engine.handleSync();
+  assert.equal(stats.migrated, 1);
+  const index = readJson(path.join(dir, 'strm-index.json'));
+  assert.equal(index.entries[seeded.key], undefined);
+  const migrated = index.entries[indexStore.entryKey(MIG_NEW, '9001')];
+  assert.ok(migrated);
+  assert.equal(migrated.sourceKind, 'preset');
 });
 
 // —— 采集源自动修复：探测失败 → 发现可用源 → 写回 config → 原地重建 STRM ——

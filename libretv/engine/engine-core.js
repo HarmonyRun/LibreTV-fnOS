@@ -371,6 +371,8 @@ function createEngine(options = {}) {
     failedDir: path.join(dataDir, 'queue', 'failed'),
     indexPath: path.join(dataDir, 'strm-index.json'),
     statePath: path.join(dataDir, 'state.json'),
+    /** 用户自定义源登记表（Web 端上报，换源迁移必须跳过这些源） */
+    userSourcesPath: path.join(dataDir, 'user-sources.json'),
     setupMarker: path.join(dataDir, 'setup-needed'),
     logFile: logger.file,
   };
@@ -1158,6 +1160,12 @@ function createEngine(options = {}) {
       consecutiveFailures: 0,
       lastError: '',
     };
+    // 记录条目来自预置源还是用户自加源：用户自加源永不参与自动换源（见 classifyEntrySource）
+    const addKind =
+      payload.sourceKind === 'preset' || payload.sourceKind === 'user'
+        ? payload.sourceKind
+        : previous && previous.sourceKind;
+    if (addKind === 'preset' || addKind === 'user') entry.sourceKind = addKind;
     if (warnings.length > 0) entry.warnings = warnings;
     indexStore.upsertEntry(index, entry);
     saveIndexSafe(index);
@@ -1538,6 +1546,66 @@ function createEngine(options = {}) {
     return typeof url === 'string' ? url.trim().replace(/\/+$/, '') : '';
   }
 
+  /**
+   * 用户自定义源登记表：Web 端把「用户自己添加的源」URL 上报到 var/user-sources.json
+   * （见 /api/strm/user-sources）。这些源属于用户自己，任何自动换源迁移都不得替换。
+   */
+  function loadUserSources() {
+    try {
+      const raw = JSON.parse(fs.readFileSync(paths.userSourcesPath, 'utf8'));
+      const list = Array.isArray(raw && raw.urls) ? raw.urls : [];
+      return new Set(list.map((u) => normalizeSourceBase(u)).filter(Boolean));
+    } catch {
+      return new Set();
+    }
+  }
+
+  /**
+   * 历史预置源集合：当前 config.sources + 归档的 sources-backup-*.json（+ 手工 config 备份）。
+   * 用于给「没有 sourceKind 的老条目」判断归属：历史上做过预置源的才允许被自动换源。
+   */
+  function loadPresetHistory(config) {
+    const set = new Set();
+    const addFrom = (list) => {
+      for (const item of Array.isArray(list) ? list : []) {
+        const base = normalizeSourceBase(item && item.url);
+        if (base) set.add(base);
+      }
+    };
+    addFrom(config && config.sources);
+    let names = [];
+    try {
+      names = fs.readdirSync(dataDir);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      if (!/^sources-backup-.*\.json$/.test(name) && !/^config\.json\.bak-.*/.test(name)) continue;
+      try {
+        const raw = JSON.parse(fs.readFileSync(path.join(dataDir, name), 'utf8'));
+        addFrom(raw && raw.sources);
+      } catch {
+        /* 单个备份损坏不影响判断 */
+      }
+    }
+    return set;
+  }
+
+  /**
+   * 条目归属：user = 用户自己添加的源（禁止自动替换）；preset = 预置源（可自动换源）。
+   * 优先信任条目自带的 sourceKind；老条目按「是否曾出现在预置源历史里」推断，
+   * 推断不出来的一律当 user（宁可不动，也不误改用户的源）。
+   */
+  function classifyEntrySource(entry, userSources, presetHistory) {
+    if (entry && entry.sourceKind === 'user') return 'user';
+    if (entry && entry.sourceKind === 'preset') return 'preset';
+    const base = normalizeSourceBase(entry && entry.sourceApiBase);
+    if (!base) return 'user';
+    if (userSources.has(base)) return 'user';
+    if (presetHistory.has(base)) return 'preset';
+    return 'user';
+  }
+
   /** 当前预置采集源：Map<归一化 base, 显示名> */
   function configuredSourceEntries(config) {
     const map = new Map();
@@ -1678,6 +1746,8 @@ function createEngine(options = {}) {
       lastSyncedAt: toIso(now()),
       consecutiveFailures: 0,
       lastError: '',
+      // 迁移后条目已挂到预置源上，归属随之变为 preset（后续换源可继续自动迁移）
+      sourceKind: 'preset',
     };
     if (Array.isArray(entry.warnings) && entry.warnings.length > 0) nextEntry.warnings = entry.warnings.slice();
     if (newKey !== oldKey) indexStore.removeEntry(index, oldKey);
@@ -1695,9 +1765,12 @@ function createEngine(options = {}) {
    * mode='all'：逐条探测旧源，旧源不可用/条目不存在才迁移（手动任务）
    */
   async function runSourceMigration({ index, root, config, mode, keys, limit, dryRun }) {
-    const stats = { checked: 0, migrated: 0, skipped: 0, failed: 0, entries: [] };
+    const stats = { checked: 0, migrated: 0, skipped: 0, failed: 0, userSkipped: 0, entries: [] };
     const sourceMap = configuredSourceEntries(config);
     if (sourceMap.size === 0) return stats;
+    // 用户自加源：无论条目归属如何推断，都不得被自动替换/迁移
+    const userSources = loadUserSources();
+    const presetHistory = loadPresetHistory(config);
 
     const candidates = [];
     if (mode === 'unreachable') {
@@ -1717,7 +1790,17 @@ function createEngine(options = {}) {
     const max = Number.isFinite(limit) && limit > 0 ? limit : candidates.length;
     const changedDirs = [];
     let mutated = false;
-    for (const [key, entry] of candidates.slice(0, max)) {
+    // 先剔除用户自己添加的源：它们不参与自动换源（也不占用 limit 名额），
+    // 预置源条目照常迁移——「手动添加的源不被替换，其它源继续自动修复」。
+    const actionable = [];
+    for (const [key, entry] of candidates) {
+      if (classifyEntrySource(entry, userSources, presetHistory) === 'user') {
+        stats.userSkipped += 1;
+        continue;
+      }
+      actionable.push([key, entry]);
+    }
+    for (const [key, entry] of actionable.slice(0, max)) {
       if (stopped) break;
       stats.checked += 1;
       try {
@@ -1769,7 +1852,7 @@ function createEngine(options = {}) {
     }
     if (stats.checked > 0) {
       logger.info(
-        `换源迁移检查完成: checked=${stats.checked} migrated=${stats.migrated} skipped=${stats.skipped} failed=${stats.failed}${
+        `换源迁移检查完成: checked=${stats.checked} migrated=${stats.migrated} skipped=${stats.skipped} failed=${stats.failed} userSkipped=${stats.userSkipped}${
           dryRun ? '（dryRun）' : ''
         }`
       );
